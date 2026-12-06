@@ -6507,6 +6507,7 @@ async function saveLambing() {
   }
   const rowsOut = [];
   let n = 0, lambTypeFallback = false;
+  const createErrors = [];
   for (const lb of (window._newLambs || [])) {
     let animalId = lb.link_id || null;
     if (addToFlock && !lb.link_id) {
@@ -6532,7 +6533,7 @@ async function saveLambing() {
         ({ data: created, error: insErr } = await db.from('lambs').insert({ ...lambRecord, flock_type: 'Show' }).select().single());
         if (!insErr) lambTypeFallback = true;
       }
-      if (insErr) toast('Could not create a lamb record: ' + insErr.message);
+      if (insErr) { console.error('Lamb insert failed', insErr, lambRecord); createErrors.push(insErr.message || String(insErr)); }
       animalId = created?.id || null;
     }
     rowsOut.push({ ear_tag: lb.ear_tag || null, sex: lb.sex || null, birth_weight: lb.birth_weight ? parseFloat(lb.birth_weight) : null, lamb_id: animalId });
@@ -6554,7 +6555,11 @@ async function saveLambing() {
     if (res?.id && rowsOut.length) await db.from('breeding_result_lambs').insert(rowsOut.map(r => ({ result_id: res.id, ...r })));
   }
 
-  toast(`🐑 ${count} lamb${count!==1?'s':''} recorded!`);
+  if (createErrors.length) {
+    alert(`The lambing was recorded, but ${createErrors.length} lamb${createErrors.length!==1?'s':''} could NOT be added to the flock.\n\nError: ${createErrors[0]}\n\nUse "+ Add Animal" on the Flock page to add ${createErrors.length!==1?'them':'it'}, and send this error message so it can be fixed.`);
+  } else {
+    toast(`🐑 ${count} lamb${count!==1?'s':''} recorded!`);
+  }
   closeModal();
   // Reload data and refresh whichever page we came from
   await loadBreedingAndTransfers();
