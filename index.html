@@ -5820,12 +5820,23 @@ function getFlushSireName(f) {
   return f.sire_text || '—';
 }
 
+// M/F split of lambs born from transfers (per-lamb sex rows: Ram/Wether = M, Ewe = F)
+function lambSexLine(transferIds, lambRows, total) {
+  const ids = transferIds instanceof Set ? transferIds : new Set(transferIds);
+  let m = 0, f = 0;
+  (lambRows||[]).forEach(r => { if (!ids.has(r.transfer_id)) return; if (r.sex === 'Ram' || r.sex === 'Wether') m++; else if (r.sex === 'Ewe') f++; });
+  const unknown = Math.max(0, (total||0) - m - f);
+  return `${m}M / ${f}F${unknown>0 ? ' · '+unknown+' ?' : ''}`;
+}
+
 async function renderFlushes() {
   document.getElementById('main-content').innerHTML = `<div class="loading"><span class="spinner"></span>Loading…</div>`;
-  const [{ data: flushes }, { data: allTransfers }] = await Promise.all([
+  const [{ data: flushes }, { data: allTransfers }, { data: lambRows }] = await Promise.all([
     db.from('embryo_flushes').select('*').order('flush_date', {ascending:false}),
     db.from('embryo_transfers').select('*, embryo_flushes(flush_date,breed_date,flush_type,donor_id,sire_id,ai_sire_id,sire_text)'),
+    db.from('embryo_transfer_lambs').select('transfer_id,sex'),
   ]);
+  window._flushLambRows = lambRows || [];
   window._flushAllRecs = flushes || [];
   window._flushAllTransfers = allTransfers || [];
   window._flushFilters = window._flushFilters || { donor:'', sire:'', flushFrom:'', flushTo:'', type:'' };
@@ -5857,6 +5868,8 @@ function renderFlushTable(allRecs, allTransfers, filters) {
   const conceived = relatedTransfers.filter(t => t.outcome === 'Confirmed Pregnant' || t.outcome === 'Lamb Born');
   const recipConceptionRate = relatedTransfers.length ? Math.round(conceived.length/relatedTransfers.length*100)+'%' : '—';
   const totalBorn = transfers.filter(t => flushIds.has(t.flush_id) && t.lamb_born).reduce((s,t) => s+(t.lamb_count||0), 0);
+  const bornByFlush = {};
+  transfers.forEach(t => { if (t.lamb_born) bornByFlush[t.flush_id] = (bornByFlush[t.flush_id]||0) + (t.lamb_count||0); });
   const totalEmbryosXferred = relatedTransfers.reduce((s,t) => s+(t.num_transferred||1), 0);
   const embryoRetention = totalEmbryosXferred > 0 ? Math.round(totalBorn/totalEmbryosXferred*100)+'%' : '—';
   const totalTransferred = recs.reduce((s,f) => s + (f.embryos_transferred||0), 0);
@@ -5956,6 +5969,11 @@ function renderFlushTable(allRecs, allTransfers, filters) {
         <div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;letter-spacing:0.06em;margin-top:0.15rem">Recip Conception</div>
       </div>
       <div class="card" style="padding:0.85rem;text-align:center">
+        <div style="font-size:1.5rem;font-weight:700;color:var(--green)">${totalBorn}</div>
+        <div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;letter-spacing:0.06em;margin-top:0.15rem">Lambs Born</div>
+        <div style="font-size:0.72rem;color:var(--text2);margin-top:0.2rem">${lambSexLine(transfers.filter(t=>flushIds.has(t.flush_id)&&t.lamb_born).map(t=>t.id), window._flushLambRows, totalBorn)}</div>
+      </div>
+      <div class="card" style="padding:0.85rem;text-align:center">
         <div style="font-size:1.5rem;font-weight:700;color:var(--blue)">${embryoRetention}</div>
         <div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;letter-spacing:0.06em;margin-top:0.15rem">Embryo Retention</div>
       </div>
@@ -5976,12 +5994,13 @@ function renderFlushTable(allRecs, allTransfers, filters) {
               <th style="padding:0.75rem 1rem;text-align:left;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)">Frozen</th>
               <th style="padding:0.75rem 1rem;text-align:left;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)">Unfert.</th>
               <th style="padding:0.75rem 1rem;text-align:left;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)">Degen.</th>
+              <th style="padding:0.75rem 1rem;text-align:left;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)">Lambs Born</th>
               <th style="padding:0.75rem 1rem;text-align:left;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)">Notes</th>
               <th style="padding:0.75rem 1rem;text-align:center;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)"></th>
             </tr>
           </thead>
           <tbody>
-            ${recs.length === 0 ? `<tr><td colspan="8" style="padding:2rem;text-align:center;color:var(--text3)">No flush records match your filters</td></tr>` :
+            ${recs.length === 0 ? `<tr><td colspan="12" style="padding:2rem;text-align:center;color:var(--text3)">No flush records match your filters</td></tr>` :
               recs.map(f => {
                 const donor = lambById[ f.donor_id];
                 const sire = f.ai_sire_id ? aiRamById[f.ai_sire_id] : (f.sire_id ? lambById[f.sire_id] : null);
@@ -6013,6 +6032,7 @@ function renderFlushTable(allRecs, allTransfers, filters) {
                   <td style="padding:0.75rem 1rem;text-align:center;font-weight:600;color:#1e40af">${f.embryos_frozen ?? '—'}</td>
                   <td style="padding:0.75rem 1rem;text-align:center;color:var(--text3)">${f.embryos_unfertilized ?? '—'}</td>
                   <td style="padding:0.75rem 1rem;text-align:center;color:var(--text3)">${f.embryos_degenerate ?? '—'}</td>
+                  <td style="padding:0.75rem 1rem;text-align:center;font-weight:600;color:${bornByFlush[f.id]?'var(--green)':'var(--text3)'}">${bornByFlush[f.id]||'—'}</td>
                   <td style="padding:0.75rem 1rem;color:var(--text3);font-size:0.82rem;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f.notes||''}</td>
                   <td style="padding:0.75rem 1rem;text-align:center" onclick="event.stopPropagation()">
                     <div style="display:flex;gap:0.35rem;justify-content:center">
@@ -6949,11 +6969,13 @@ async function renderFlushReport() {
     </div>
     <div id="fr-content"><div class="loading"><span class="spinner"></span>Loading…</div></div>`;
 
-  const [{ data: flushes }, { data: transfers }, { data: breedResults }] = await Promise.all([
+  const [{ data: flushes }, { data: transfers }, { data: breedResults }, { data: lambRows }] = await Promise.all([
     db.from('embryo_flushes').select('*').order('flush_date', {ascending: false}),
     db.from('embryo_transfers').select('*'),
     db.from('breeding_results').select('*'),
+    db.from('embryo_transfer_lambs').select('transfer_id,sex'),
   ]);
+  window._frLambRows = lambRows || [];
 
   // Cache for reuse — reuses flushes page cache if already loaded
   window._frFlushes = flushes || window._flushAllRecs || [];
@@ -6985,21 +7007,26 @@ function printFlushReport() {
   };
   let totalEmb=0,totalFrz=0,totalTr=0,totalPreg=0,totalLamb=0;
   flushes.forEach(f=>{totalEmb+=(f.embryos_collected||0);totalFrz+=(f.embryos_frozen||0);totalTr+=(f.embryos_transferred||0);});
-  transfers.forEach(t=>{if(t.outcome==='Confirmed Pregnant')totalPreg++;if(t.outcome==='Lamb Born')totalLamb++;});
+  const breedResults = window._frBreedResults||[];
+  const transferLambs = t => t.lamb_count || breedResults.filter(r=>r.transfer_id===t.id).reduce((s,r)=>s+(r.num_born||0),0) || 0;
+  let totalEwesLambed=0;
+  const flushIdSet = new Set(flushes.map(f=>f.id));
+  transfers.filter(t=>flushIdSet.has(t.flush_id)).forEach(t=>{if(t.outcome==='Confirmed Pregnant')totalPreg++;if(t.outcome==='Lamb Born')totalEwesLambed++;totalLamb+=transferLambs(t);});
   let body = `<div class="cards">
     <div class="card"><div class="card-val">${flushes.length}</div><div class="card-lbl">Flushes</div></div>
     <div class="card"><div class="card-val">${totalEmb}</div><div class="card-lbl">Embryos</div></div>
     <div class="card"><div class="card-val">${totalFrz}</div><div class="card-lbl">Frozen</div></div>
     <div class="card"><div class="card-val">${totalTr}</div><div class="card-lbl">Transferred</div></div>
     <div class="card"><div class="card-val">${totalPreg}</div><div class="card-lbl">Pregnant</div></div>
-    <div class="card"><div class="card-val">${totalLamb}</div><div class="card-lbl">Lambs Born</div></div>
+    <div class="card"><div class="card-val">${totalEwesLambed}</div><div class="card-lbl">Ewes Lambed</div></div>
+    <div class="card"><div class="card-val">${totalLamb}</div><div class="card-lbl">Lambs Born</div><div class="card-lbl" style="text-transform:none;margin-top:2px">${lambSexLine(transfers.filter(t=>flushIdSet.has(t.flush_id)).map(t=>t.id), window._frLambRows, totalLamb)}</div></div>
   </div>`;
   flushes.forEach(f => {
     const donor = lambsMap[f.donor_id];
     const sireName = getSireName(f);
     const fts = transfers.filter(t=>t.flush_id===f.id);
     const preg=fts.filter(t=>t.outcome==='Confirmed Pregnant').length;
-    const lamb=fts.filter(t=>t.outcome==='Lamb Born').length;
+    const lamb=fts.reduce((a,t)=>a+transferLambs(t),0);
     const neg=fts.filter(t=>t.outcome==='Not Pregnant'||t.outcome==='Failed').length;
     body += `<div class="flush-block"><div class="flush-header"><div>
       <div class="flush-title">${donor?.name||'?'} &times; ${sireName}</div>
@@ -7019,7 +7046,7 @@ function printFlushReport() {
         const due = anchor ? new Date(new Date(anchor+'T12:00:00').getTime()+147*864e5).toISOString().slice(0,10) : '—';
         const isOverdue = (t.outcome==='Confirmed Pregnant'||t.outcome==='Pending') && due < today;
         const sc = t.outcome==='Lamb Born'?'s-lamb':t.outcome==='Confirmed Pregnant'?'s-preg':t.outcome==='Not Pregnant'||t.outcome==='Failed'?'s-neg':'s-pend';
-        body += `<tr><td>${recipName}</td><td>${t.implant_date||'—'}</td><td><span class="status ${sc}">${t.outcome||'Pending'}</span></td><td${isOverdue?' class="overdue"':''}>${due}</td><td>${t.lamb_count||'—'}</td></tr>`;
+        body += `<tr><td>${recipName}</td><td>${t.implant_date||'—'}</td><td><span class="status ${sc}">${t.outcome||'Pending'}</span></td><td${isOverdue?' class="overdue"':''}>${due}</td><td>${transferLambs(t)||'—'}</td></tr>`;
       });
       body += '</tbody></table>';
     }
@@ -7081,6 +7108,9 @@ function refreshFlushReport() {
   const totalTransfers = flushes.reduce((s,f) => s+transfers.filter(t=>t.flush_id===f.id).length, 0);
   const totalPregnant = flushes.reduce((s,f) => s+transfers.filter(t=>t.flush_id===f.id&&(t.outcome==='Confirmed Pregnant'||t.outcome==='Lamb Born')).length, 0);
   const totalLambBorn = flushes.reduce((s,f) => s+transfers.filter(t=>t.flush_id===f.id&&t.outcome==='Lamb Born').length, 0);
+  // Actual lambs born: transfer lamb_count, falling back to lambing results linked to the transfer
+  const transferLambs = t => t.lamb_count || breedResults.filter(r=>r.transfer_id===t.id).reduce((s,r)=>s+(r.num_born||0),0) || 0;
+  const totalLambs = flushes.reduce((s,f) => s+transfers.filter(t=>t.flush_id===f.id).reduce((a,t)=>a+transferLambs(t),0), 0);
   const pregnancyRate = totalTransfers > 0 ? Math.round(totalPregnant/totalTransfers*100) : 0;
 
   const cards = `
@@ -7091,7 +7121,8 @@ function refreshFlushReport() {
       <div class="card" style="padding:0.85rem;text-align:center"><div style="font-size:1.5rem;font-weight:700;color:#7c3aed">${totalFrozen}</div><div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;margin-top:0.15rem">Frozen</div></div>
       <div class="card" style="padding:0.85rem;text-align:center"><div style="font-size:1.5rem;font-weight:700;color:#15803d">${totalPregnant}</div><div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;margin-top:0.15rem">Pregnant</div></div>
       <div class="card" style="padding:0.85rem;text-align:center"><div style="font-size:1.5rem;font-weight:700;color:#15803d">${pregnancyRate}%</div><div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;margin-top:0.15rem">Preg Rate</div></div>
-      <div class="card" style="padding:0.85rem;text-align:center"><div style="font-size:1.5rem;font-weight:700;color:#d97706">${totalLambBorn}</div><div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;margin-top:0.15rem">Lamb Born</div></div>
+      <div class="card" style="padding:0.85rem;text-align:center"><div style="font-size:1.5rem;font-weight:700;color:#d97706">${totalLambBorn}</div><div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;margin-top:0.15rem">Ewes Lambed</div></div>
+      <div class="card" style="padding:0.85rem;text-align:center"><div style="font-size:1.5rem;font-weight:700;color:#15803d">${totalLambs}</div><div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;margin-top:0.15rem">Lambs Born</div><div style="font-size:0.72rem;color:var(--text2);margin-top:0.2rem">${lambSexLine(transfers.filter(t=>flushes.some(f=>f.id===t.flush_id)).map(t=>t.id), window._frLambRows, totalLambs)}</div></div>
     </div>`;
 
   const flushCards = flushes.map(f => {
@@ -7113,7 +7144,7 @@ function refreshFlushReport() {
       const outColor = t.outcome==='Lamb Born'?'#15803d':t.outcome==='Confirmed Pregnant'?'#1d4ed8':t.outcome==='Not Pregnant'||t.outcome==='Failed'?'#dc2626':'#92560a';
       const outBg = t.outcome==='Lamb Born'?'#dcfce7':t.outcome==='Confirmed Pregnant'?'#dbeafe':t.outcome==='Not Pregnant'||t.outcome==='Failed'?'#fee2e2':'#fef3cd';
       // Get lambing results
-      const lambCount = t.lamb_count || (breedResults.filter(r=>r.transfer_id===t.id).reduce((s,r)=>s+(r.num_born||0),0)) || null;
+      const lambCount = transferLambs(t) || null;
       return `<tr style="border-bottom:1px solid var(--border);cursor:pointer" onclick="openEditFlushGlobal('${f.id}','${f.donor_id}')" onmouseenter="this.style.background='var(--surface2)'" onmouseleave="this.style.background=''">
         <td style="padding:0.5rem 0.75rem;font-size:0.82rem;font-weight:600;color:var(--text)">${recipName}<span style="color:var(--text3);font-weight:400">${recipTag}</span></td>
         <td style="padding:0.5rem 0.75rem;font-size:0.78rem;color:var(--text2)">${t.implant_date||'—'}</td>
@@ -7125,7 +7156,7 @@ function refreshFlushReport() {
     }).join('') : `<tr><td colspan="6" style="padding:0.75rem;text-align:center;font-size:0.82rem;color:var(--text3)">No transfers recorded</td></tr>`;
 
     const pregnant = flushTransfers.filter(t=>t.outcome==='Confirmed Pregnant'||t.outcome==='Lamb Born').length;
-    const lambBorn = flushTransfers.filter(t=>t.outcome==='Lamb Born').length;
+    const flushLambs = flushTransfers.reduce((a,t)=>a+transferLambs(t),0);
     const pregRate = flushTransfers.length > 0 ? Math.round(pregnant/flushTransfers.length*100) : 0;
 
     return `<div class="card" style="padding:0;overflow:hidden;margin-bottom:1rem">
@@ -7144,7 +7175,7 @@ function refreshFlushReport() {
           <div style="text-align:center"><div style="font-size:1.1rem;font-weight:700;color:#2563eb">${f.embryos_transferred||0}</div><div style="font-size:0.65rem;color:var(--text3);text-transform:uppercase">Transferred</div></div>
           <div style="text-align:center"><div style="font-size:1.1rem;font-weight:700;color:#7c3aed">${f.embryos_frozen||0}</div><div style="font-size:0.65rem;color:var(--text3);text-transform:uppercase">Frozen</div></div>
           <div style="text-align:center"><div style="font-size:1.1rem;font-weight:700;color:#15803d">${pregRate}%</div><div style="font-size:0.65rem;color:var(--text3);text-transform:uppercase">Preg%</div></div>
-          ${lambBorn>0?`<div style="text-align:center"><div style="font-size:1.1rem;font-weight:700;color:#d97706">${lambBorn}</div><div style="font-size:0.65rem;color:var(--text3);text-transform:uppercase">Born</div></div>`:''}
+          ${flushLambs>0?`<div style="text-align:center"><div style="font-size:1.1rem;font-weight:700;color:#15803d">${flushLambs}</div><div style="font-size:0.65rem;color:var(--text3);text-transform:uppercase">Lambs Born</div></div>`:''}
         </div>
       </div>
       <!-- Transfer table -->
