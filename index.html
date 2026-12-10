@@ -848,15 +848,16 @@ function printDashPanel() {
   const rows = [...(body ? body.children : [])].map(el => {
     const nameEl = el.querySelector('[style*="font-weight:600"]');
     if (!nameEl) return null; // placeholder / empty-state row
-    const subEl = el.querySelector('[style*="font-size:0.72rem;color:var(--text3)"]');
+    // A row can carry several detail lines (e.g. a recipient with embryos from two flushes) — keep them all
+    const subEls = [...el.querySelectorAll('[style*="font-size:0.72rem;color:var(--text3)"]')];
     const extras = [...el.querySelectorAll('span')]
-      .filter(sp => !sp.querySelector('span') && !nameEl.contains(sp) && !(subEl && subEl.contains(sp)) && clean(sp.textContent) && clean(sp.textContent) !== '→')
+      .filter(sp => !sp.querySelector('span') && !nameEl.contains(sp) && !subEls.some(se => se.contains(sp)) && clean(sp.textContent) && clean(sp.textContent) !== '→')
       .map(sp => clean(sp.textContent));
-    return { name: clean(nameEl.textContent), sub: clean(subEl?.textContent), extra: extras.join(' · ') };
+    return { name: clean(nameEl.textContent), subs: subEls.map(se => clean(se.textContent)).filter(Boolean), extra: extras.join(' · ') };
   }).filter(Boolean);
   if (!rows.length) { toast('Nothing to print'); return; }
 
-  const tr = rows.map(r => `<tr>${isChecklist ? '<td class="box">☐</td>' : ''}<td><b>${esc(r.name)}</b></td><td>${esc(r.sub)}</td><td>${esc(r.extra)}</td></tr>`).join('');
+  const tr = rows.map(r => `<tr>${isChecklist ? '<td class="box">☐</td>' : ''}<td><b>${esc(r.name)}</b></td><td>${r.subs.map(esc).join('<br>')}</td><td>${esc(r.extra)}</td></tr>`).join('');
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
   <style>body{font-family:Arial,sans-serif;font-size:12px;color:#111;padding:1.5rem}h2{margin:0 0 0.25rem;font-size:16px}.sub{font-size:10px;color:#666;margin-bottom:1rem}
   table{width:100%;border-collapse:collapse}th{background:#f3f4f6;font-size:9px;text-transform:uppercase;letter-spacing:0.05em;padding:5px 8px;text-align:left;border-bottom:2px solid #d1d5db}
@@ -2405,6 +2406,63 @@ function printFlockReport() {
   openPrintWindow(html, 'Flock Report');
 }
 
+// ── Lamb pedigree report (name, IDs, genetics, 2-generation pedigree) ──
+// Walks sire/dam one level at a time. A node is {kind:'lamb'|'ai', rec} for a known animal, or {name} for free text.
+function pedParent(node, side) {
+  if (!node || !node.rec) return null;
+  const r = node.rec;
+  if (node.kind === 'ai') {
+    if (side === 'sire') { const a = r.sire_ai_id ? aiRamById[r.sire_ai_id] : null; return a ? { kind:'ai', rec:a, name:a.name } : (r.sire_name ? { name:r.sire_name } : null); }
+    const d = r.dam_lamb_id ? lambById[r.dam_lamb_id] : null; return d ? { kind:'lamb', rec:d, name:d.name } : (r.dam_name ? { name:r.dam_name } : null);
+  }
+  if (side === 'sire') {
+    if (r.sire_id && lambById[r.sire_id]) return { kind:'lamb', rec:lambById[r.sire_id], name:lambById[r.sire_id].name };
+    if (r.ai_sire_id && aiRamById[r.ai_sire_id]) return { kind:'ai', rec:aiRamById[r.ai_sire_id], name:aiRamById[r.ai_sire_id].name };
+    return r.sire_text ? { name:r.sire_text } : null;
+  }
+  if (r.dam_id && lambById[r.dam_id]) return { kind:'lamb', rec:lambById[r.dam_id], name:lambById[r.dam_id].name };
+  return r.dam_text ? { name:r.dam_text } : null;
+}
+
+function lambPedigreeRows() {
+  const list = window._flockFiltered || [];
+  return list.map(l => {
+    const self = { kind:'lamb', rec:l };
+    const sire = pedParent(self, 'sire'), dam = pedParent(self, 'dam');
+    const n = x => x?.name || '';
+    return [l.name, l.ear_tag ? '#' + l.ear_tag : '', l.alt_id, l.scrapie_id, l.genetic_code, l.sex, l.breed, l.dob,
+      n(sire), n(dam), n(pedParent(sire,'sire')), n(pedParent(sire,'dam')), n(pedParent(dam,'sire')), n(pedParent(dam,'dam'))].map(v => v ?? '');
+  });
+}
+const LAMB_PED_HEADERS = ['Name','Ear Tag','Alt ID','Scrapie ID','Genetic Code','Sex','Breed','DOB','Sire','Dam','Sire of Sire','Dam of Sire','Sire of Dam','Dam of Dam'];
+
+function printLambPedigreeReport() {
+  const rows = lambPedigreeRows();
+  if (!rows.length) { toast('No animals to print'); return; }
+  const esc = t => String(t ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const body = rows.map(r => `<tr>${r.map((v,i) => `<td>${i === 0 ? '<b>' + esc(v) + '</b>' : esc(v) || '—'}</td>`).join('')}</tr>`).join('');
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Lamb Report</title>
+  <style>@page{size:landscape;margin:0.4in}body{font-family:Arial,sans-serif;font-size:9px;color:#111;padding:0.5rem}h2{margin:0 0 0.2rem;font-size:15px}.sub{font-size:10px;color:#666;margin-bottom:0.6rem}
+  table{width:100%;border-collapse:collapse}th{background:#f3f4f6;font-size:8px;text-transform:uppercase;letter-spacing:0.04em;padding:4px 5px;text-align:left;border-bottom:2px solid #d1d5db}
+  td{padding:3px 5px;border-bottom:1px solid #e5e7eb}tr{page-break-inside:avoid}thead{display:table-header-group}</style></head><body>
+  <h2>Van Nurden Family Genetics — Lamb Report</h2>
+  <div class="sub">Printed ${new Date().toLocaleDateString()} · ${rows.length} head</div>
+  <table><thead><tr>${LAMB_PED_HEADERS.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></body></html>`;
+  openPrintWindow(html, 'Lamb Report');
+}
+
+function downloadLambPedigreeCsv() {
+  const rows = lambPedigreeRows();
+  if (!rows.length) { toast('No animals to export'); return; }
+  const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const csv = [LAMB_PED_HEADERS, ...rows].map(r => r.map(q).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'lamb-report-' + new Date().toISOString().slice(0,10) + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 function setFlockGestRange() {
   const mn = parseInt(document.getElementById('flock-gest-min')?.value);
   const mx = parseInt(document.getElementById('flock-gest-max')?.value);
@@ -2597,6 +2655,8 @@ function renderFlock() {
       <button class="btn btn-primary btn-sm" onclick="openAddLamb()">+ Add Animal</button>
       <button class="btn btn-secondary btn-sm" onclick="openTagLambs()">🏷 Tag Lambs${untaggedLambs().length ? ' (' + untaggedLambs().length + ')' : ''}</button>
       <button class="btn btn-secondary btn-sm" onclick="printFlockReport()">🖨 Print Report</button>
+      <button class="btn btn-secondary btn-sm" onclick="printLambPedigreeReport()">📋 Lamb Report</button>
+      <button class="btn btn-secondary btn-sm" onclick="downloadLambPedigreeCsv()">⬇ CSV</button>
       <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:0.4rem 0.9rem;display:flex;align-items:center;gap:0.5rem">
         <span style="font-size:1.1rem;font-weight:700;color:var(--accent)">${filtered.length}</span>
         <span style="font-size:0.75rem;color:var(--text3);font-weight:500">${filtered.length === 1 ? 'animal' : 'animals'}</span>
