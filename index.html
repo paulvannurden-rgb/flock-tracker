@@ -927,7 +927,8 @@ function showDashPanel(type) {
     }).join('') || '<div style="padding:1rem;text-align:center;color:var(--text3);font-size:0.85rem">No lambs yet — they appear here when you record a lambing</div>';
   } else if (type === 'pregnant') {
     const _cp = [...(d.activeBreedRecs||[]), ...(d.activeTransfers||[])].filter(x => x.outcome === 'Confirmed Pregnant');
-    title = `Confirmed Pregnant (${_cp.length} ewes · ${_cp.reduce((n,x)=>n+(x.fetal_count||0),0)} fetuses)`;
+    const _cpEwes = new Set(_cp.map(x => x.lamb_id || x.recipient_id || ('txt:' + (x.recipient_text||x.id))));
+    title = `Confirmed Pregnant (${_cpEwes.size} ewes · ${_cp.reduce((n,x)=>n+(x.fetal_count||0),0)} fetuses)`;
     const breedRows = (d.activeBreedRecs||[]).filter(r=>r.outcome==='Confirmed Pregnant').map(r => {
       const l = lambById[r.lamb_id]; if (!l) return '';
       const sire = r.ai_sire_id ? aiRamById[r.ai_sire_id] : (r.sire_id ? lambById[r.sire_id] : null);
@@ -939,15 +940,29 @@ function showDashPanel(type) {
         <span style="display:flex;gap:0.35rem;align-items:center">${pregDayBadge(gestDays(r.breeding_date))}${r.fetal_count?`<span style="font-size:0.72rem;color:var(--text2);font-weight:600">${r.fetal_count} 🐑</span>`:''}<span style="font-size:0.7rem;background:#dcfce7;color:#15803d;border-radius:1rem;padding:0.15rem 0.5rem;font-weight:600">Natural/AI</span></span>
       </div>` };
     }).filter(Boolean);
-    const etRows = (d.activeTransfers||[]).filter(t=>t.outcome==='Confirmed Pregnant').map(t => {
-      const recip = lambById[t.recipient_id]; const donor = lambById[t.embryo_flushes?.donor_id];
-      const due = t.implant_date ? new Date(new Date(etConceptionDate(t)+'T12:00:00').getTime()+147*864e5).toISOString().slice(0,10) : null;
-      return { due: due || '9999-12-31', html: `<div style="padding:0.5rem 0.85rem;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;cursor:pointer;gap:0.5rem" onclick="openEditTransferGlobal('${t.flush_id}','${t.id}')" onmouseenter="this.style.background='var(--surface2)'" onmouseleave="this.style.background=''">
+    const _etDue = t => t.implant_date ? new Date(new Date(etConceptionDate(t)+'T12:00:00').getTime()+147*864e5).toISOString().slice(0,10) : null;
+    const _etGroups = {};
+    (d.activeTransfers||[]).filter(t=>t.outcome==='Confirmed Pregnant').forEach(t => {
+      const key = t.recipient_id || ('txt:' + (t.recipient_text||t.id));
+      (_etGroups[key] = _etGroups[key] || []).push(t);
+    });
+    const etRows = Object.values(_etGroups).map(group => {
+      group.sort((a,b) => (_etDue(a)||'9999-12-31').localeCompare(_etDue(b)||'9999-12-31'));
+      const first = group[0];
+      const recip = lambById[first.recipient_id];
+      const firstDue = _etDue(first);
+      const fetalTotal = group.reduce((n,t)=>n+(t.fetal_count||0),0);
+      const embryoLines = group.map(t => {
+        const donor = lambById[t.embryo_flushes?.donor_id];
+        const due = _etDue(t);
+        return `<div style="font-size:0.72rem;color:var(--text3);margin-top:0.1rem;cursor:pointer" onclick="openEditTransferGlobal('${t.flush_id}','${t.id}')">← ${donor?.name||'?'}${etSireText(t)}${due?' · Due '+due+' · '+dueInText(due):''}</div>`;
+      }).join('');
+      return { due: firstDue || '9999-12-31', html: `<div style="padding:0.5rem 0.85rem;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:0.5rem" onmouseenter="this.style.background='var(--surface2)'" onmouseleave="this.style.background=''">
         <div>
-          <span style="font-weight:600;color:var(--text);font-size:0.85rem">${recip?.name||t.recipient_text||'?'}</span>
-          <div style="font-size:0.72rem;color:var(--text3);margin-top:0.1rem">← ${donor?.name||'?'}${etSireText(t)}${due?' · Due '+due+' · '+dueInText(due):''}</div>
+          <span style="font-weight:600;color:var(--text);font-size:0.85rem">${recip?.name||first.recipient_text||'?'}${group.length>1?` <span style="color:var(--text3);font-weight:400;font-size:0.72rem">(${group.length} embryos)</span>`:''}</span>
+          ${embryoLines}
         </div>
-        <span style="display:flex;gap:0.35rem;align-items:center">${pregDayBadge(gestDays(etConceptionDate(t)))}${t.fetal_count?`<span style="font-size:0.72rem;color:var(--text2);font-weight:600">${t.fetal_count} 🐑</span>`:''}<span style="font-size:0.7rem;background:#ede9fe;color:#7c3aed;border-radius:1rem;padding:0.15rem 0.5rem;font-weight:600">ET</span></span>
+        <span style="display:flex;gap:0.35rem;align-items:center">${pregDayBadge(gestDays(etConceptionDate(first)))}${fetalTotal?`<span style="font-size:0.72rem;color:var(--text2);font-weight:600">${fetalTotal} 🐑</span>`:''}<span style="font-size:0.7rem;background:#ede9fe;color:#7c3aed;border-radius:1rem;padding:0.15rem 0.5rem;font-weight:600">ET</span></span>
       </div>` };
     }).filter(Boolean);
     rows = [...breedRows, ...etRows].sort((x, y) => x.due.localeCompare(y.due)).map(x => x.html).join('');
@@ -1068,8 +1083,9 @@ async function renderDashboard() {
   // Active count
   const active = allLambs.filter(l=>l.status==='Active').length;
   const ewes = allLambs.filter(l=>l.status==='Active'&&l.sex==='Ewe').length;
-  const pregnant = activeBreedRecs.filter(r=>r.outcome==='Confirmed Pregnant').length + activeTransfers.filter(t=>t.outcome==='Confirmed Pregnant').length;
   const confirmedPregRecs = [...activeBreedRecs, ...activeTransfers].filter(x => x.outcome === 'Confirmed Pregnant');
+  // Count ewes, not records: a recipient carrying embryos from two flushes counts once
+  const pregnant = new Set(confirmedPregRecs.map(x => x.lamb_id || x.recipient_id || ('txt:' + (x.recipient_text||x.id)))).size;
   const projectedFetuses = confirmedPregRecs.reduce((sum, x) => sum + (x.fetal_count || 0), 0);
   const fetusUncounted = confirmedPregRecs.filter(x => !x.fetal_count).length;
 
