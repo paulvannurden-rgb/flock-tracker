@@ -6401,8 +6401,18 @@ async function openRecordLambing(sourceType, sourceId) {
   const ewe = lambById[ eweId];
   const eweName = ewe ? ewe.name+(ewe.ear_tag?' #'+ewe.ear_tag:'') : (rec.recip_text||rec.recipient_text||'Unknown');
 
-  window._lambingSource = { type: sourceType, id: sourceId, rec };
-  window._newLambs = [{ ear_tag:'', sex:'', birth_weight:'', link_id:'' }];
+  // Recipient carrying embryos from more than one flush: let each lamb be matched to its flush (sire/dam)
+  let candidates = [];
+  if (sourceType !== 'breeding' && rec.recipient_id) {
+    const { data: sibs } = await db.from('embryo_transfers').select('*, embryo_flushes(flush_date,breed_date,flush_type,donor_id,sire_id,ai_sire_id,sire_text)')
+      .eq('recipient_id', rec.recipient_id).in('outcome', ['Confirmed Pregnant','Pending']);
+    candidates = sibs || [];
+    if (!candidates.some(t => t.id === rec.id)) candidates.push(rec);
+    candidates.sort((a,b) => (a.implant_date||'').localeCompare(b.implant_date||''));
+    if (candidates.length < 2) candidates = [];
+  }
+  window._lambingSource = { type: sourceType, id: sourceId, rec, candidates };
+  window._newLambs = [{ ear_tag:'', sex:'', birth_weight:'', link_id:'', transfer_id:'' }];
 
   showModal(`
     <div class="modal-header"><div class="modal-title">🐑 Record Lambing — ${eweName}</div><button class="modal-close" onclick="closeModal()">✕</button></div>
@@ -6413,6 +6423,7 @@ async function openRecordLambing(sourceType, sourceId) {
     </div>
 
     <div class="field"><label>Birth Notes</label><textarea id="lb-notes" rows="2" placeholder="Birth weights, complications, etc."></textarea></div>
+    ${candidates.length ? `<div style="margin:0.25rem 0 0.5rem;padding:0.5rem 0.7rem;background:#ede9fe;border-radius:var(--radius-sm);color:#5b21b6;font-size:0.8rem;line-height:1.4">🧬 ${eweName} is carrying ${candidates.length} embryos from different flushes. Pick the embryo for each lamb below so the right sire and dam are attached. Leave it blank if you don't know yet.</div>` : ''}
 
     <div style="border-top:1px solid var(--border);margin-top:0.5rem;padding-top:0.75rem">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem">
@@ -6462,6 +6473,13 @@ function checkLambingDuplicates() {
     : '';
 }
 
+function lambingEmbryoLabel(t) {
+  const f = t.embryo_flushes;
+  const donor = f && lambById[f.donor_id];
+  const date = f ? (f.flush_date || f.breed_date || '') : '';
+  return `${donor?.name || 'Unknown donor'}${etSireText(t)}${date ? ' · flushed ' + date : ''}`;
+}
+
 function renderLambingRows(flockOptions) {
   if (!window._newLambs || window._newLambs.length === 0) return '<div style="font-size:0.82rem;color:var(--text3)">Enter # lambs above to add individual details</div>';
   const fo = flockOptions || allLambs.map(l => `<option value="${l.id}">${l.name}${l.ear_tag?' (#'+l.ear_tag+')':''}</option>`).join('');
@@ -6476,6 +6494,11 @@ function renderLambingRows(flockOptions) {
           </select>
         </div>
         <div class="field" style="margin:0"><label>Birth Weight (lbs)</label><input type="number" step="0.1" value="${lb.birth_weight||''}" oninput="window._newLambs[${i}].birth_weight=this.value" placeholder="e.g. 8.5" style="width:100%"></div>
+        ${(window._lambingSource?.candidates || []).length ? `<div class="field" style="margin:0;grid-column:1 / -1"><label>Embryo (flush)</label>
+          <select onchange="window._newLambs[${i}].transfer_id=this.value" style="width:100%">
+            <option value="">— Not sure / unknown —</option>
+            ${window._lambingSource.candidates.map(t => `<option value="${t.id}" ${lb.transfer_id===t.id?'selected':''}>${lambingEmbryoLabel(t)}</option>`).join('')}
+          </select></div>` : ''}
       </div>
     </div>`).join('');
 }
@@ -6510,7 +6533,7 @@ function onLambTagInput(i, value) {
 
 function updateLambRows() {
   const count = parseInt(document.getElementById('lb-count')?.value) || 0;
-  while (window._newLambs.length < count) window._newLambs.push({ ear_tag:'', sex:'', birth_weight:'', link_id:'' });
+  while (window._newLambs.length < count) window._newLambs.push({ ear_tag:'', sex:'', birth_weight:'', link_id:'', transfer_id:'' });
   while (window._newLambs.length > count) window._newLambs.pop();
   const el = document.getElementById('lb-lamb-rows');
   if (el) el.innerHTML = renderLambingRows();
@@ -6519,7 +6542,7 @@ function updateLambRows() {
 
 function addLambRow() {
   window._newLambs = window._newLambs || [];
-  window._newLambs.push({ ear_tag:'', sex:'', birth_weight:'', link_id:'' });
+  window._newLambs.push({ ear_tag:'', sex:'', birth_weight:'', link_id:'', transfer_id:'' });
   const count = document.getElementById('lb-count');
   if (count) count.value = window._newLambs.length;
   const el = document.getElementById('lb-lamb-rows');
@@ -6551,6 +6574,8 @@ async function saveLambing() {
   if ((existing.length || src.rec.outcome === 'Lamb Born') && !confirm(`This lambing may already be recorded${existing.length ? ' (' + existing.map(l => l.name).join(', ') + ')' : ''}.\n\nSave anyway and add ${count} more lamb${count !== 1 ? 's' : ''}?`)) return;
 
   // Update source record to Lamb Born
+  const multi = src.type !== 'breeding' && (src.candidates || []).length > 1;
+  let primaryTid = src.id;
   if (src.type === 'breeding') {
     await db.from('breeding_records').update({
       outcome: 'Lamb Born',
@@ -6558,10 +6583,29 @@ async function saveLambing() {
       actual_lamb_date: birthDate,
       lamb_notes: notes,
     }).eq('id', src.id);
-  } else {
+  } else if (!multi) {
     await db.from('embryo_transfers').update({
       outcome: 'Lamb Born', lamb_born: true, lamb_count: count, lamb_birth_date: birthDate, lamb_notes: notes
     }).eq('id', src.id);
+  } else {
+    // Several embryos: every embryo that has a lamb assigned is marked Lamb Born with its own lamb count.
+    // Lambs whose embryo is unknown are recorded under the first assigned embryo (or the one that was opened).
+    const lambsAll = window._newLambs || [];
+    const assigned = [...new Set(lambsAll.map(lb => lb.transfer_id).filter(Boolean))];
+    primaryTid = assigned[0] || src.id;
+    const extra = Math.max(0, count - lambsAll.length);
+    for (const tid of (assigned.length ? assigned : [src.id])) {
+      const n = assigned.length ? lambsAll.filter(lb => (lb.transfer_id || primaryTid) === tid).length + (tid === primaryTid ? extra : 0) : count;
+      await db.from('embryo_transfers').update({
+        outcome: 'Lamb Born', lamb_born: true, lamb_count: n, lamb_birth_date: birthDate, lamb_notes: notes
+      }).eq('id', tid);
+    }
+    // Embryos with no lamb picked: if every lamb was matched to an embryo, the leftovers likely didn't take — ask before closing them out
+    const lambsUnknown = lambsAll.some(lb => !lb.transfer_id);
+    const leftovers = lambsUnknown || !assigned.length ? [] : src.candidates.filter(t => !assigned.includes(t.id));
+    if (leftovers.length && confirm(`No lamb was matched to: ${leftovers.map(lambingEmbryoLabel).join('; ')}.\n\nMark ${leftovers.length > 1 ? 'those embryos' : 'that embryo'} as Not Pregnant so ${leftovers.length > 1 ? 'they stop' : 'it stops'} showing on the pregnant list?\n\nOK = mark Not Pregnant\nCancel = leave as Confirmed Pregnant`)) {
+      for (const t of leftovers) await db.from('embryo_transfers').update({ outcome: 'Not Pregnant' }).eq('id', t.id);
+    }
   }
 
   // Create each lamb as a real animal (tag can be added later — see Tag Lambs) and record the per-lamb rows
@@ -6573,6 +6617,8 @@ async function saveLambing() {
   if (addToFlock) {
     if (!isET) {
       sireId = src.rec.sire_id || null; aiSireId = src.rec.ai_sire_id || null; sireText = src.rec.sire_text || null;
+    } else if (multi) {
+      lambNote = `ET lamb — recipient: ${eweName}`; // donor/sire are set per lamb below
     } else {
       // Embryo transfer: genetic dam is the donor, sire comes from the flush; recipient goes in the notes
       const { data: fl } = src.rec.flush_id ? await db.from('embryo_flushes').select('donor_id,sire_id,ai_sire_id,sire_text').eq('id', src.rec.flush_id).single() : { data: null };
@@ -6581,6 +6627,16 @@ async function saveLambing() {
     }
   }
   const rowsOut = [];
+  const flushCache = {};
+  const flushParents = async tid => {
+    const t = (src.candidates || []).find(x => x.id === tid);
+    if (!t || !t.flush_id) return null;
+    if (!(t.flush_id in flushCache)) {
+      const { data: fl } = await db.from('embryo_flushes').select('donor_id,sire_id,ai_sire_id,sire_text').eq('id', t.flush_id).single();
+      flushCache[t.flush_id] = fl || null;
+    }
+    return flushCache[t.flush_id];
+  };
   let n = 0, lambTypeFallback = false;
   const createErrors = [];
   for (const lb of (window._newLambs || [])) {
@@ -6588,17 +6644,23 @@ async function saveLambing() {
     if (addToFlock && !lb.link_id) {
       n++;
       const sexWord = lb.sex ? lb.sex.toLowerCase() + ' ' : '';
+      let lDam = damId, lSire = sireId, lAi = aiSireId, lText = sireText, lNote = lambNote;
+      if (multi) { // parents come from the embryo picked for this lamb; unknown embryo = leave parents blank
+        const fl = lb.transfer_id ? await flushParents(lb.transfer_id) : null;
+        if (fl) { lDam = fl.donor_id || null; lSire = fl.sire_id || null; lAi = fl.ai_sire_id || null; lText = fl.sire_text || null; }
+        else { lDam = null; lSire = null; lAi = null; lText = null; lNote = `ET lamb — recipient: ${eweName} — flush not recorded`; }
+      }
       const lambRecord = {
         name: lb.ear_tag ? defaultLambName(null, lb.ear_tag) : `${eweName} ${sexWord}lamb ${n}`,
         ear_tag: lb.ear_tag || null,
         sex: lb.sex || null,
         dob: birthDate,
         birth_weight: lb.birth_weight ? parseFloat(lb.birth_weight) : null,
-        dam_id: damId,
-        sire_id: sireId,
-        ai_sire_id: aiSireId,
-        sire_text: sireText,
-        notes: lambNote,
+        dam_id: lDam,
+        sire_id: lSire,
+        ai_sire_id: lAi,
+        sire_text: lText,
+        notes: lNote,
         status: 'Active',
         flock_type: 'Lamb',
         tag_color: TAG_COLORS[(allLambs.length + n) % TAG_COLORS.length],
@@ -6611,15 +6673,19 @@ async function saveLambing() {
       if (insErr) { console.error('Lamb insert failed', insErr, lambRecord); createErrors.push(insErr.message || String(insErr)); }
       animalId = created?.id || null;
     }
-    rowsOut.push({ ear_tag: lb.ear_tag || null, sex: lb.sex || null, birth_weight: lb.birth_weight ? parseFloat(lb.birth_weight) : null, lamb_id: animalId });
+    rowsOut.push({ ear_tag: lb.ear_tag || null, sex: lb.sex || null, birth_weight: lb.birth_weight ? parseFloat(lb.birth_weight) : null, lamb_id: animalId, _tid: lb.transfer_id || primaryTid });
   }
   if (n > 0) await loadLambs();
   if (lambTypeFallback) toast('Lambs were added to the Show flock — run the Lamb flock-type SQL to enable the Lamb type');
 
   // Per-lamb rows, shown later on the embryo record / breeding record
   if (isET) {
-    await db.from('embryo_transfer_lambs').delete().eq('transfer_id', src.id);
-    if (rowsOut.length) await db.from('embryo_transfer_lambs').insert(rowsOut.map(r => ({ transfer_id: src.id, ...r })));
+    const tids = multi ? [...new Set(rowsOut.map(r => r._tid))] : [src.id];
+    for (const tid of tids) {
+      await db.from('embryo_transfer_lambs').delete().eq('transfer_id', tid);
+      const mine = multi ? rowsOut.filter(r => r._tid === tid) : rowsOut;
+      if (mine.length) await db.from('embryo_transfer_lambs').insert(mine.map(({ _tid, ...r }) => ({ transfer_id: tid, ...r })));
+    }
   } else {
     const males = rowsOut.filter(r => r.sex === 'Ram' || r.sex === 'Wether').length;
     const females = rowsOut.filter(r => r.sex === 'Ewe').length;
@@ -6627,7 +6693,7 @@ async function saveLambing() {
       breeding_id: src.id, lamb_id: eweId, birth_date: birthDate,
       num_born: count, num_alive: count, num_male: males, num_female: females, notes
     }).select().single();
-    if (res?.id && rowsOut.length) await db.from('breeding_result_lambs').insert(rowsOut.map(r => ({ result_id: res.id, ...r })));
+    if (res?.id && rowsOut.length) await db.from('breeding_result_lambs').insert(rowsOut.map(({ _tid, ...r }) => ({ result_id: res.id, ...r })));
   }
 
   if (createErrors.length) {
