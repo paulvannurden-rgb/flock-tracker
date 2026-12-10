@@ -6520,7 +6520,10 @@ function renderLambingRows(flockOptions) {
     <div style="background:var(--surface2);border-radius:var(--radius-sm);padding:0.6rem;margin-bottom:0.4rem">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem">
         <span style="font-size:0.72rem;font-weight:600;color:var(--text3);text-transform:uppercase">Lamb ${i+1}</span>
-        <label style="font-size:0.75rem;color:var(--text2);display:flex;gap:0.3rem;align-items:center;cursor:pointer"><input type="checkbox" style="width:auto;margin:0" ${lb.died_at_birth?'checked':''} onchange="window._newLambs[${i}].died_at_birth=this.checked"> Died at birth (not added to flock)</label>
+        <span style="display:flex;gap:0.85rem;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+          <label style="font-size:0.75rem;color:var(--text2);display:flex;gap:0.3rem;align-items:center;cursor:pointer"><input type="checkbox" style="width:auto;margin:0" ${lb.died_at_birth?'checked':''} onchange="lbToggleDied(${i},this.checked)"> Died at birth</label>
+          ${lb.died_at_birth && !lb.link_id ? `<label style="font-size:0.75rem;color:var(--text2);display:flex;gap:0.3rem;align-items:center;cursor:pointer"><input type="checkbox" style="width:auto;margin:0" ${lb.record_deceased?'checked':''} onchange="window._newLambs[${i}].record_deceased=this.checked"> Also record in flock as Deceased</label>` : ''}
+        </span>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.4rem">
         <div class="field" style="margin:0"><label>Ear Tag</label><input id="lb-tag-${i}" value="${lb.ear_tag||''}" oninput="onLambTagInput(${i},this.value)" placeholder="#tag" autocomplete="off" style="width:100%"><div id="lb-tag-err-${i}" style="font-size:0.78rem;font-weight:600;margin-top:0.25rem"></div></div>
@@ -6560,6 +6563,15 @@ function checkLambTags() {
     if (msg) anyConflict = true;
   });
   return anyConflict;
+}
+
+function lbToggleDied(i, checked) {
+  const lb = window._newLambs[i]; if (!lb) return;
+  lb.died_at_birth = checked;
+  if (!checked) lb.record_deceased = false;
+  const el = document.getElementById('lb-lamb-rows');
+  if (el) el.innerHTML = renderLambingRows();
+  checkLambTags();
 }
 
 function onLambTagInput(i, value) {
@@ -6650,7 +6662,8 @@ async function saveLambing() {
   const ewe = lambById[eweId];
   const eweName = ewe ? ewe.name : (src.rec.recip_text || src.rec.recipient_text || 'Ewe');
   let damId = eweId || null, sireId = null, aiSireId = null, sireText = null, lambNote = null;
-  if (addToFlock) {
+  const needDeceased = (window._newLambs || []).some(lb => lb.died_at_birth && lb.record_deceased && !lb.link_id);
+  if (addToFlock || needDeceased) {
     if (!isET) {
       sireId = src.rec.sire_id || null; aiSireId = src.rec.ai_sire_id || null; sireText = src.rec.sire_text || null;
     } else if (multi) {
@@ -6681,7 +6694,7 @@ async function saveLambing() {
       await db.from('lambs').update({ status: 'Deceased', status_date: birthDate, status_note: 'Died at birth' }).eq('id', lb.link_id);
       diedLinked++;
     }
-    if (addToFlock && !lb.link_id && !lb.died_at_birth) {
+    if (!lb.link_id && ((addToFlock && !lb.died_at_birth) || (lb.died_at_birth && lb.record_deceased))) {
       n++;
       const sexWord = lb.sex ? lb.sex.toLowerCase() + ' ' : '';
       let lDam = damId, lSire = sireId, lAi = aiSireId, lText = sireText, lNote = lambNote;
@@ -6701,7 +6714,8 @@ async function saveLambing() {
         ai_sire_id: lAi,
         sire_text: lText,
         notes: lNote,
-        status: 'Active',
+        status: lb.died_at_birth ? 'Deceased' : 'Active',
+        ...(lb.died_at_birth ? { status_date: birthDate, status_note: 'Died at birth' } : {}),
         flock_type: 'Lamb',
         tag_color: TAG_COLORS[(allLambs.length + n) % TAG_COLORS.length],
       };
@@ -11377,7 +11391,8 @@ function renderTrLambRows() {
       <div style="flex-basis:100%;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap">
         ${lb.lamb_id && lambById[lb.lamb_id] ? `<span style="font-size:0.8rem;font-weight:600;color:var(--text)">🐑 <span class="link" onclick="showLamb('${lb.lamb_id}')">${lambById[lb.lamb_id].name}</span></span>` : `<span style="font-size:0.8rem;font-weight:600;color:var(--text2)">🐑 Lamb ${i+1}</span>`}
         <span style="display:flex;gap:0.85rem;align-items:center">
-          ${!lb.lamb_id ? `<label style="font-size:0.75rem;color:var(--text2);display:flex;gap:0.3rem;align-items:center;cursor:pointer;text-transform:none;letter-spacing:0"><input type="checkbox" style="width:auto;margin:0" ${lb.add_to_flock?'checked':''} onchange="trToggleAdd(${i},this.checked)"> Add to flock</label>` : ''}
+          ${!lb.lamb_id && !lb.died_at_birth ? `<label style="font-size:0.75rem;color:var(--text2);display:flex;gap:0.3rem;align-items:center;cursor:pointer;text-transform:none;letter-spacing:0"><input type="checkbox" style="width:auto;margin:0" ${lb.add_to_flock?'checked':''} onchange="trToggleAdd(${i},this.checked)"> Add to flock</label>` : ''}
+          ${!lb.lamb_id && lb.died_at_birth ? `<label style="font-size:0.75rem;color:var(--text2);display:flex;gap:0.3rem;align-items:center;cursor:pointer;text-transform:none;letter-spacing:0"><input type="checkbox" style="width:auto;margin:0" ${lb.record_deceased?'checked':''} onchange="trToggleDeceased(${i},this.checked)"> Also record in flock as Deceased</label>` : ''}
           <label style="font-size:0.75rem;color:var(--text2);display:flex;gap:0.3rem;align-items:center;cursor:pointer;text-transform:none;letter-spacing:0"><input type="checkbox" style="width:auto;margin:0" ${lb.died_at_birth?'checked':''} onchange="trToggleDied(${i},this.checked)"> Died at birth</label>
         </span>
       </div>
@@ -11426,8 +11441,13 @@ function syncTrLambRows() {
 function trToggleDied(i, checked) {
   const r = window._trLambs[i]; if (!r) return;
   r.died_at_birth = checked;
-  if (checked) r.add_to_flock = false; // a lamb that died isn't added to the flock
+  if (checked) r.add_to_flock = false; // a lamb that died isn't added to the active flock
+  else r.record_deceased = false;
   const el = document.getElementById('tr-lamb-rows'); if (el) el.innerHTML = renderTrLambRows();
+}
+function trToggleDeceased(i, checked) {
+  const r = window._trLambs[i]; if (!r) return;
+  r.record_deceased = checked;
 }
 function trToggleAdd(i, checked) {
   const r = window._trLambs[i]; if (!r) return;
@@ -11505,6 +11525,8 @@ async function _saveTransferInner(flushId, id) {
   if (lambBorn) {
     const bad = (window._trLambs||[]).findIndex(lb => !lb.lamb_id && lb.add_to_flock && !lb.sex && !lb.ear_tag);
     if (bad >= 0) { toast(`Pick a sex for Lamb ${bad+1} (or untick “Add to flock”)`); return; }
+    const badD = (window._trLambs||[]).findIndex(lb => !lb.lamb_id && lb.died_at_birth && lb.record_deceased && !lb.sex && !lb.ear_tag);
+    if (badD >= 0) { toast(`Pick a sex for Lamb ${badD+1} (or untick “Also record in flock as Deceased”)`); return; }
   }
   const basePayload = {
     donor_id: currentLambId,
@@ -11548,11 +11570,11 @@ async function _saveTransferInner(flushId, id) {
   if (transferId && lambBorn) {
     const rowsArr = window._trLambs || [];
     const birthDate = v('tr-birth-date') || null;
-    let addedToFlock = 0, updatedInFlock = 0, lambTypeFallback = false;
+    let addedToFlock = 0, deceasedAdded = 0, updatedInFlock = 0, lambTypeFallback = false;
     const lambErrors = [];
 
     // Create flock animals for ticked rows that aren't linked yet (same parents/naming as Record Lambing)
-    const toCreate = rowsArr.filter(lb => !lb.lamb_id && lb.add_to_flock && !lb.died_at_birth && (lb.sex || lb.ear_tag));
+    const toCreate = rowsArr.filter(lb => !lb.lamb_id && ((lb.add_to_flock && !lb.died_at_birth) || (lb.died_at_birth && lb.record_deceased)) && (lb.sex || lb.ear_tag));
     if (toCreate.length) {
       const lambFlushId = id ? (v('tr-flush-id') || flushId) : (document.getElementById('tr-src-flush-0')?.value || flushId);
       const recipId = v('tr-recip-id') || null;
@@ -11575,7 +11597,8 @@ async function _saveTransferInner(flushId, id) {
           birth_weight: lb.birth_weight ? parseFloat(lb.birth_weight) : null,
           dam_id: dam, sire_id: sire, ai_sire_id: ai, sire_text: stext,
           notes: `ET lamb — recipient: ${eweName}`,
-          status: 'Active',
+          status: lb.died_at_birth ? 'Deceased' : 'Active',
+          ...(lb.died_at_birth ? { status_date: birthDate, status_note: 'Died at birth' } : {}),
           flock_type: 'Lamb',
           tag_color: TAG_COLORS[(allLambs.length + idx) % TAG_COLORS.length],
         };
@@ -11585,7 +11608,8 @@ async function _saveTransferInner(flushId, id) {
           if (!insErr) lambTypeFallback = true;
         }
         if (insErr) { lambErrors.push(insErr.message || String(insErr)); continue; }
-        lb.lamb_id = made.id; lb.add_to_flock = false; addedToFlock++;
+        lb.lamb_id = made.id; lb.add_to_flock = false; lb.record_deceased = false;
+        if (lb.died_at_birth) deceasedAdded++; else addedToFlock++;
       }
     }
 
@@ -11610,9 +11634,9 @@ async function _saveTransferInner(flushId, id) {
         if (error) lambErrors.push(error.message); else updatedInFlock++;
       }
     }
-    if (addedToFlock || updatedInFlock) await loadLambs();
+    if (addedToFlock || deceasedAdded || updatedInFlock) await loadLambs();
     if (lambTypeFallback) toast('Lambs were added to the Show flock — run the Lamb flock-type SQL to enable the Lamb type');
-    else if (addedToFlock) toast(`🐑 ${addedToFlock} lamb${addedToFlock!==1?'s':''} added to the flock`);
+    else if (addedToFlock || deceasedAdded) toast(`🐑 ${[addedToFlock ? addedToFlock+' added to the flock' : '', deceasedAdded ? deceasedAdded+' recorded as Deceased' : ''].filter(Boolean).join(' · ')}`);
     if (lambErrors.length) alert(`Some lamb changes could not be saved to the flock:\n\n${lambErrors[0]}`);
 
     await db.from('embryo_transfer_lambs').delete().eq('transfer_id', transferId);
