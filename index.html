@@ -11301,7 +11301,7 @@ function showTransferModal(flushId, transfer) {
         <div style="font-size:0.78rem;color:var(--accent);font-weight:600;margin-bottom:0.75rem">🐑 Lambing Result</div>
         <div class="row">
           <div class="field"><label>Birth Date</label><input type="date" id="tr-birth-date" value="${transfer?.lamb_birth_date||''}"></div>
-          <div class="field"><label>Lambs Born</label><input type="number" id="tr-lamb-count" value="${transfer?.lamb_count||''}" placeholder="e.g. 2" min="0"></div>
+          <div class="field"><label>Lambs Born</label><input type="number" id="tr-lamb-count" value="${transfer?.lamb_count||''}" placeholder="e.g. 2" min="0" oninput="syncTrLambRows()"></div>
         </div>
         <div class="field"><label>Notes</label><textarea id="tr-lamb-notes" placeholder="Birth weights, complications…">${transfer?.lamb_notes||''}</textarea></div>
         <div class="field">
@@ -11328,6 +11328,8 @@ function showTransferModal(flushId, transfer) {
     if (flushSel && transfer.flush_id) flushSel.value = transfer.flush_id;
     db.from('embryo_transfer_lambs').select('*').eq('transfer_id', transfer.id).order('created_at').then(({data}) => {
       window._trLambs = (data||[]).map(l=>({...l}));
+      // One row per lamb in the count, so sex can be set on an existing result
+      while (window._trLambs.length < (transfer.lamb_count||0)) window._trLambs.push({ ear_tag:'', sex:'', birth_weight:'', lamb_id:'' });
       const el = document.getElementById('tr-lamb-rows');
       if (el) el.innerHTML = renderTrLambRows();
     });
@@ -11341,7 +11343,7 @@ function renderTrLambRows() {
   }
   return window._trLambs.map((lb, i) => `
     <div style="display:flex;gap:0.4rem;align-items:flex-end;margin-bottom:0.5rem;flex-wrap:wrap">
-      ${lb.lamb_id && lambById[lb.lamb_id] ? `<div style="flex-basis:100%;font-size:0.8rem;font-weight:600;color:var(--text)">🐑 <span class="link" onclick="showLamb('${lb.lamb_id}')">${lambById[lb.lamb_id].name}</span></div>` : ''}
+      ${lb.lamb_id && lambById[lb.lamb_id] ? `<div style="flex-basis:100%;font-size:0.8rem;font-weight:600;color:var(--text)">🐑 <span class="link" onclick="showLamb('${lb.lamb_id}')">${lambById[lb.lamb_id].name}</span></div>` : `<div style="flex-basis:100%;font-size:0.8rem;font-weight:600;color:var(--text2)">🐑 Lamb ${i+1}</div>`}
       <div style="flex:1;min-width:80px"><label style="font-size:0.68rem;color:var(--text3);text-transform:uppercase;letter-spacing:0.08em">Ear Tag</label>
         <input style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text);padding:0.45rem 0.6rem;font-size:0.85rem" value="${lb.ear_tag||''}" oninput="window._trLambs[${i}].ear_tag=this.value" placeholder="#tag"></div>
       <div style="flex:1;min-width:70px"><label style="font-size:0.68rem;color:var(--text3);text-transform:uppercase;letter-spacing:0.08em">Sex</label>
@@ -11363,6 +11365,23 @@ function renderTrLambRows() {
 
 function addTrLambRow() {
   window._trLambs.push({ ear_tag:'', sex:'', birth_weight:'', lamb_id:'' });
+  // keep the Lambs Born count at least as big as the number of lamb rows
+  const cEl = document.getElementById('tr-lamb-count');
+  if (cEl && (parseInt(cEl.value)||0) < window._trLambs.length) cEl.value = window._trLambs.length;
+  const el = document.getElementById('tr-lamb-rows');
+  if (el) el.innerHTML = renderTrLambRows();
+}
+
+// Keep one lamb row per lamb in the Lambs Born count (never removes a row that has data)
+function syncTrLambRows() {
+  const n = parseInt(document.getElementById('tr-lamb-count')?.value) || 0;
+  const rows = window._trLambs = window._trLambs || [];
+  while (rows.length < n) rows.push({ ear_tag:'', sex:'', birth_weight:'', lamb_id:'' });
+  while (rows.length > n) {
+    const last = rows[rows.length-1];
+    if (last.ear_tag || last.sex || last.birth_weight || last.lamb_id) break;
+    rows.pop();
+  }
   const el = document.getElementById('tr-lamb-rows');
   if (el) el.innerHTML = renderTrLambRows();
 }
@@ -11457,7 +11476,7 @@ async function saveTransfer(flushId, id) {
   // Save individual lamb rows
   if (transferId && lambBorn) {
     await db.from('embryo_transfer_lambs').delete().eq('transfer_id', transferId);
-    const lambRows = (window._trLambs||[]).filter(lb => lb.ear_tag || lb.lamb_id || lb.sex);
+    const lambRows = (window._trLambs||[]).filter(lb => lb.ear_tag || lb.lamb_id || lb.sex || lb.birth_weight);
     if (lambRows.length > 0) {
       await db.from('embryo_transfer_lambs').insert(lambRows.map(lb => ({
         transfer_id: transferId,
