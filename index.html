@@ -2451,16 +2451,15 @@ function printLambPedigreeReport() {
   openPrintWindow(html, 'Lamb Report');
 }
 
-function downloadLambPedigreeCsv() {
+function downloadLambPedigreeXlsx() {
   const rows = lambPedigreeRows();
   if (!rows.length) { toast('No animals to export'); return; }
-  const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-  const csv = [LAMB_PED_HEADERS, ...rows].map(r => r.map(q).join(',')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = 'lamb-report-' + new Date().toISOString().slice(0,10) + '.csv';
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  const ws = XLSX.utils.aoa_to_sheet([LAMB_PED_HEADERS, ...rows]);
+  ws['!cols'] = LAMB_PED_HEADERS.map((h, i) => ({ wch: Math.min(28, Math.max(h.length, ...rows.map(r => String(r[i] ?? '').length)) + 2) }));
+  ws['!freeze'] = { xSplit: 1, ySplit: 1 };
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Lamb Report');
+  XLSX.writeFile(wb, `lamb-report-${new Date().toISOString().slice(0,10)}.xlsx`);
 }
 
 function setFlockGestRange() {
@@ -2656,7 +2655,7 @@ function renderFlock() {
       <button class="btn btn-secondary btn-sm" onclick="openTagLambs()">🏷 Tag Lambs${untaggedLambs().length ? ' (' + untaggedLambs().length + ')' : ''}</button>
       <button class="btn btn-secondary btn-sm" onclick="printFlockReport()">🖨 Print Report</button>
       <button class="btn btn-secondary btn-sm" onclick="printLambPedigreeReport()">📋 Lamb Report</button>
-      <button class="btn btn-secondary btn-sm" onclick="downloadLambPedigreeCsv()">⬇ CSV</button>
+      <button class="btn btn-secondary btn-sm" onclick="downloadLambPedigreeXlsx()">⬇ Excel</button>
       <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:0.4rem 0.9rem;display:flex;align-items:center;gap:0.5rem">
         <span style="font-size:1.1rem;font-weight:700;color:var(--accent)">${filtered.length}</span>
         <span style="font-size:0.75rem;color:var(--text3);font-weight:500">${filtered.length === 1 ? 'animal' : 'animals'}</span>
