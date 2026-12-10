@@ -5834,10 +5834,11 @@ function transferLambCount(t, rowCounts) {
 // M/F split of lambs born from transfers (per-lamb sex rows: Ram/Wether = M, Ewe = F)
 function lambSexLine(transferIds, lambRows, total) {
   const ids = transferIds instanceof Set ? transferIds : new Set(transferIds);
-  let m = 0, f = 0;
-  (lambRows||[]).forEach(r => { if (!ids.has(r.transfer_id)) return; if (r.sex === 'Ram' || r.sex === 'Wether') m++; else if (r.sex === 'Ewe') f++; });
+  let m = 0, f = 0, died = 0;
+  (lambRows||[]).forEach(r => { if (!ids.has(r.transfer_id)) return; if (r.died_at_birth) died++; const sx = (r.lamb_id && lambById[r.lamb_id]?.sex) || r.sex; if (sx === 'Ram' || sx === 'Wether') m++; else if (sx === 'Ewe') f++; });
   const unknown = Math.max(0, (total||0) - m - f);
-  return `${m}M / ${f}F${unknown>0 ? ' · '+unknown+' ?' : ''}`;
+  const live = Math.max(0, (total||0) - died);
+  return `${live} live${died>0 ? ' · '+died+' died' : ''}<br>${m}M / ${f}F${unknown>0 ? ' · '+unknown+' ?' : ''}`;
 }
 
 async function renderFlushes() {
@@ -5845,7 +5846,7 @@ async function renderFlushes() {
   const [{ data: flushes }, { data: allTransfers }, { data: lambRows }] = await Promise.all([
     db.from('embryo_flushes').select('*').order('flush_date', {ascending:false}),
     db.from('embryo_transfers').select('*, embryo_flushes(flush_date,breed_date,flush_type,donor_id,sire_id,ai_sire_id,sire_text)'),
-    db.from('embryo_transfer_lambs').select('transfer_id,sex'),
+    db.from('embryo_transfer_lambs').select('*'),
   ]);
   window._flushLambRows = lambRows || [];
   window._flushAllRecs = flushes || [];
@@ -5982,7 +5983,7 @@ function renderFlushTable(allRecs, allTransfers, filters) {
       </div>
       <div class="card" style="padding:0.85rem;text-align:center">
         <div style="font-size:1.5rem;font-weight:700;color:var(--green)">${totalBorn}</div>
-        <div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;letter-spacing:0.06em;margin-top:0.15rem">Lambs Born</div>
+        <div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;letter-spacing:0.06em;margin-top:0.15rem">Total Born</div>
         <div style="font-size:0.72rem;color:var(--text2);margin-top:0.2rem">${lambSexLine(transfers.filter(t=>flushIds.has(t.flush_id)).map(t=>t.id), window._flushLambRows, totalBorn)}</div>
       </div>
       <div class="card" style="padding:0.85rem;text-align:center">
@@ -6006,7 +6007,7 @@ function renderFlushTable(allRecs, allTransfers, filters) {
               <th style="padding:0.75rem 1rem;text-align:left;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)">Frozen</th>
               <th style="padding:0.75rem 1rem;text-align:left;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)">Unfert.</th>
               <th style="padding:0.75rem 1rem;text-align:left;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)">Degen.</th>
-              <th style="padding:0.75rem 1rem;text-align:left;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)">Lambs Born</th>
+              <th style="padding:0.75rem 1rem;text-align:left;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)">Total Born</th>
               <th style="padding:0.75rem 1rem;text-align:left;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)">Notes</th>
               <th style="padding:0.75rem 1rem;text-align:center;font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text3)"></th>
             </tr>
@@ -6517,7 +6518,10 @@ function renderLambingRows(flockOptions) {
   const fo = flockOptions || allLambs.map(l => `<option value="${l.id}">${l.name}${l.ear_tag?' (#'+l.ear_tag+')':''}</option>`).join('');
   return window._newLambs.map((lb, i) => `
     <div style="background:var(--surface2);border-radius:var(--radius-sm);padding:0.6rem;margin-bottom:0.4rem">
-      <div style="font-size:0.72rem;font-weight:600;color:var(--text3);text-transform:uppercase;margin-bottom:0.4rem">Lamb ${i+1}</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem">
+        <span style="font-size:0.72rem;font-weight:600;color:var(--text3);text-transform:uppercase">Lamb ${i+1}</span>
+        <label style="font-size:0.75rem;color:var(--text2);display:flex;gap:0.3rem;align-items:center;cursor:pointer"><input type="checkbox" style="width:auto;margin:0" ${lb.died_at_birth?'checked':''} onchange="window._newLambs[${i}].died_at_birth=this.checked"> Died at birth (not added to flock)</label>
+      </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.4rem">
         <div class="field" style="margin:0"><label>Ear Tag</label><input id="lb-tag-${i}" value="${lb.ear_tag||''}" oninput="onLambTagInput(${i},this.value)" placeholder="#tag" autocomplete="off" style="width:100%"><div id="lb-tag-err-${i}" style="font-size:0.78rem;font-weight:600;margin-top:0.25rem"></div></div>
         <div class="field" style="margin:0"><label>Sex</label>
@@ -6669,11 +6673,15 @@ async function saveLambing() {
     }
     return flushCache[t.flush_id];
   };
-  let n = 0, lambTypeFallback = false;
+  let n = 0, diedLinked = 0, lambTypeFallback = false;
   const createErrors = [];
   for (const lb of (window._newLambs || [])) {
     let animalId = lb.link_id || null;
-    if (addToFlock && !lb.link_id) {
+    if (lb.died_at_birth && lb.link_id && lambById[lb.link_id]) { // linked to an existing animal: mark it deceased
+      await db.from('lambs').update({ status: 'Deceased', status_date: birthDate, status_note: 'Died at birth' }).eq('id', lb.link_id);
+      diedLinked++;
+    }
+    if (addToFlock && !lb.link_id && !lb.died_at_birth) {
       n++;
       const sexWord = lb.sex ? lb.sex.toLowerCase() + ' ' : '';
       let lDam = damId, lSire = sireId, lAi = aiSireId, lText = sireText, lNote = lambNote;
@@ -6705,9 +6713,9 @@ async function saveLambing() {
       if (insErr) { console.error('Lamb insert failed', insErr, lambRecord); createErrors.push(insErr.message || String(insErr)); }
       animalId = created?.id || null;
     }
-    rowsOut.push({ ear_tag: lb.ear_tag || null, sex: lb.sex || null, birth_weight: lb.birth_weight ? parseFloat(lb.birth_weight) : null, lamb_id: animalId, _tid: lb.transfer_id || primaryTid });
+    rowsOut.push({ ear_tag: lb.ear_tag || null, sex: lb.sex || null, birth_weight: lb.birth_weight ? parseFloat(lb.birth_weight) : null, lamb_id: animalId, died_at_birth: !!lb.died_at_birth, _tid: lb.transfer_id || primaryTid });
   }
-  if (n > 0) await loadLambs();
+  if (n > 0 || diedLinked > 0) await loadLambs();
   if (lambTypeFallback) toast('Lambs were added to the Show flock — run the Lamb flock-type SQL to enable the Lamb type');
 
   // Per-lamb rows, shown later on the embryo record / breeding record
@@ -6716,16 +6724,17 @@ async function saveLambing() {
     for (const tid of tids) {
       await db.from('embryo_transfer_lambs').delete().eq('transfer_id', tid);
       const mine = multi ? rowsOut.filter(r => r._tid === tid) : rowsOut;
-      if (mine.length) await db.from('embryo_transfer_lambs').insert(mine.map(({ _tid, ...r }) => ({ transfer_id: tid, ...r })));
+      if (mine.length) await insertLambRowsSafe('embryo_transfer_lambs', mine.map(({ _tid, ...r }) => ({ transfer_id: tid, ...r })));
     }
   } else {
     const males = rowsOut.filter(r => r.sex === 'Ram' || r.sex === 'Wether').length;
     const females = rowsOut.filter(r => r.sex === 'Ewe').length;
+    const diedCount = rowsOut.filter(r => r.died_at_birth).length;
     const { data: res } = await db.from('breeding_results').insert({
       breeding_id: src.id, lamb_id: eweId, birth_date: birthDate,
-      num_born: count, num_alive: count, num_male: males, num_female: females, notes
+      num_born: count, num_alive: Math.max(0, count - diedCount), num_male: males, num_female: females, notes
     }).select().single();
-    if (res?.id && rowsOut.length) await db.from('breeding_result_lambs').insert(rowsOut.map(({ _tid, ...r }) => ({ result_id: res.id, ...r })));
+    if (res?.id && rowsOut.length) await insertLambRowsSafe('breeding_result_lambs', rowsOut.map(({ _tid, ...r }) => ({ result_id: res.id, ...r })));
   }
 
   if (createErrors.length) {
@@ -6740,6 +6749,19 @@ async function saveLambing() {
   if (here === 'dashboard') renderDashboard();
   else if (here === 'flock') refreshFlock();
   else renderLambingReport();
+}
+
+// Insert per-lamb rows. died_at_birth is only sent when a lamb died; if that column hasn't been added yet, retry without it and warn.
+async function insertLambRowsSafe(table, rows) {
+  const anyDied = rows.some(r => r.died_at_birth);
+  const strip = rs => rs.map(({ died_at_birth, ...r }) => r);
+  let { error } = await db.from(table).insert(anyDied ? rows : strip(rows));
+  if (error && anyDied) {
+    ({ error } = await db.from(table).insert(strip(rows)));
+    if (!error) alert('Lambing saved, but "Died at birth" was NOT stored — the database column is missing. Run the died_at_birth SQL in Supabase, then edit the lamb and tick it again.');
+  }
+  if (error) console.error('Lamb rows insert failed', error);
+  return error;
 }
 
 // ── LAMBING REPORT ──────────────────────────────────────
@@ -6985,7 +7007,7 @@ async function renderFlushReport() {
     db.from('embryo_flushes').select('*').order('flush_date', {ascending: false}),
     db.from('embryo_transfers').select('*'),
     db.from('breeding_results').select('*'),
-    db.from('embryo_transfer_lambs').select('transfer_id,sex'),
+    db.from('embryo_transfer_lambs').select('*'),
   ]);
   window._frLambRows = lambRows || [];
 
@@ -7031,7 +7053,7 @@ function printFlushReport() {
     <div class="card"><div class="card-val">${totalTr}</div><div class="card-lbl">Transferred</div></div>
     <div class="card"><div class="card-val">${totalPreg}</div><div class="card-lbl">Pregnant</div></div>
     <div class="card"><div class="card-val">${totalEwesLambed}</div><div class="card-lbl">Ewes Lambed</div></div>
-    <div class="card"><div class="card-val">${totalLamb}</div><div class="card-lbl">Lambs Born</div><div class="card-lbl" style="text-transform:none;margin-top:2px">${lambSexLine(transfers.filter(t=>flushIdSet.has(t.flush_id)).map(t=>t.id), window._frLambRows, totalLamb)}</div></div>
+    <div class="card"><div class="card-val">${totalLamb}</div><div class="card-lbl">Total Born</div><div class="card-lbl" style="text-transform:none;margin-top:2px">${lambSexLine(transfers.filter(t=>flushIdSet.has(t.flush_id)).map(t=>t.id), window._frLambRows, totalLamb)}</div></div>
   </div>`;
   flushes.forEach(f => {
     const donor = lambsMap[f.donor_id];
@@ -7046,7 +7068,7 @@ function printFlushReport() {
     </div><div class="flush-stats">
       <div><div class="val">${fts.length}</div>transfers</div>
       <div><div class="val">${preg}</div>pregnant</div>
-      <div><div class="val">${lamb}</div>lambs</div>
+      <div><div class="val">${lamb}</div>total born</div>
       <div><div class="val">${neg}</div>open</div>
     </div></div>`;
     if (fts.length > 0) {
@@ -7135,7 +7157,7 @@ function refreshFlushReport() {
       <div class="card" style="padding:0.85rem;text-align:center"><div style="font-size:1.5rem;font-weight:700;color:#15803d">${totalPregnant}</div><div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;margin-top:0.15rem">Pregnant</div></div>
       <div class="card" style="padding:0.85rem;text-align:center"><div style="font-size:1.5rem;font-weight:700;color:#15803d">${pregnancyRate}%</div><div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;margin-top:0.15rem">Preg Rate</div></div>
       <div class="card" style="padding:0.85rem;text-align:center"><div style="font-size:1.5rem;font-weight:700;color:#d97706">${totalLambBorn}</div><div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;margin-top:0.15rem">Ewes Lambed</div></div>
-      <div class="card" style="padding:0.85rem;text-align:center"><div style="font-size:1.5rem;font-weight:700;color:#15803d">${totalLambs}</div><div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;margin-top:0.15rem">Lambs Born</div><div style="font-size:0.72rem;color:var(--text2);margin-top:0.2rem">${lambSexLine(transfers.filter(t=>flushes.some(f=>f.id===t.flush_id)).map(t=>t.id), window._frLambRows, totalLambs)}</div></div>
+      <div class="card" style="padding:0.85rem;text-align:center"><div style="font-size:1.5rem;font-weight:700;color:#15803d">${totalLambs}</div><div style="font-size:0.7rem;color:var(--text3);text-transform:uppercase;margin-top:0.15rem">Total Born</div><div style="font-size:0.72rem;color:var(--text2);margin-top:0.2rem">${lambSexLine(transfers.filter(t=>flushes.some(f=>f.id===t.flush_id)).map(t=>t.id), window._frLambRows, totalLambs)}</div></div>
     </div>`;
 
   const flushCards = flushes.map(f => {
@@ -7188,7 +7210,7 @@ function refreshFlushReport() {
           <div style="text-align:center"><div style="font-size:1.1rem;font-weight:700;color:#2563eb">${f.embryos_transferred||0}</div><div style="font-size:0.65rem;color:var(--text3);text-transform:uppercase">Transferred</div></div>
           <div style="text-align:center"><div style="font-size:1.1rem;font-weight:700;color:#7c3aed">${f.embryos_frozen||0}</div><div style="font-size:0.65rem;color:var(--text3);text-transform:uppercase">Frozen</div></div>
           <div style="text-align:center"><div style="font-size:1.1rem;font-weight:700;color:#15803d">${pregRate}%</div><div style="font-size:0.65rem;color:var(--text3);text-transform:uppercase">Preg%</div></div>
-          ${flushLambs>0?`<div style="text-align:center"><div style="font-size:1.1rem;font-weight:700;color:#15803d">${flushLambs}</div><div style="font-size:0.65rem;color:var(--text3);text-transform:uppercase">Lambs Born</div></div>`:''}
+          ${flushLambs>0?`<div style="text-align:center"><div style="font-size:1.1rem;font-weight:700;color:#15803d">${flushLambs}</div><div style="font-size:0.65rem;color:var(--text3);text-transform:uppercase">Total Born</div></div>`:''}
         </div>
       </div>
       <!-- Transfer table -->
@@ -7306,8 +7328,11 @@ async function renderAnalytics() {
       const embryoRetentionRate = totalEmbryosTransferred > 0 ? Math.round(totalBorn/totalEmbryosTransferred*100)+'%' : '—';
 
       const totalLambs = relatedTransfers.reduce((s,t) => s + (t.lamb_born ? (t.lamb_count||0) : 0), 0);
+      const relIds = new Set(relatedTransfers.map(t => t.id));
+      const diedAtBirth = (transferLambs||[]).filter(r => r.died_at_birth && relIds.has(r.transfer_id)).length;
+      const liveBorn = Math.max(0, totalLambs - diedAtBirth);
 
-      return { type, count, avgCollected, avgTransferred, totalCollected, totalTransferred, relatedTransfers: relatedTransfers.length, retained, conceptionRate, embryoRetentionRate, totalLambs, totalBorn };
+      return { type, count, avgCollected, avgTransferred, totalCollected, totalTransferred, relatedTransfers: relatedTransfers.length, retained, conceptionRate, embryoRetentionRate, totalLambs, totalBorn, diedAtBirth, liveBorn };
     }
 
     const ivfStats = flushTypeStats('IVF');
@@ -7332,7 +7357,7 @@ async function renderAnalytics() {
             <div style="font-size:0.65rem;color:var(--text3);margin-top:0.1rem">Avg Transferred</div>
           </div>
           <div style="background:var(--bg);border-radius:var(--radius-sm);padding:0.5rem;text-align:center">
-            <div style="font-size:1.2rem;font-weight:700;color:var(--green)">${stats.totalLambs}</div>
+            <div style="font-size:1.2rem;font-weight:700;color:var(--green)">${stats.liveBorn}</div>
             <div style="font-size:0.65rem;color:var(--text3);margin-top:0.1rem">Live Born</div>
           </div>
         </div>
@@ -7346,7 +7371,7 @@ async function renderAnalytics() {
             <div style="font-size:0.65rem;color:var(--text3);margin-top:0.1rem">Embryo Retention (Born/Transferred)</div>
           </div>
         </div>
-        <div style="font-size:0.72rem;color:var(--text3);margin-top:0.5rem">${stats.totalCollected} collected · ${stats.totalTransferred} transferred · ${stats.relatedTransfers} transfers checked</div>
+        <div style="font-size:0.72rem;color:var(--text3);margin-top:0.5rem">${stats.totalCollected} collected · ${stats.totalTransferred} transferred · ${stats.relatedTransfers} transfers checked · ${stats.totalLambs} total born${stats.diedAtBirth?' ('+stats.diedAtBirth+' died)':''}</div>
       </div>`;
     }
 
@@ -11251,6 +11276,7 @@ function showTransferModal(flushId, transfer) {
   const recipOptions = allLambs.filter(l=>l.role==='Embryo Recipient'||l.role==='Both').map(l=>`<option value="${l.id}" ${transfer?.recipient_id===l.id?'selected':''}>${l.name}${l.ear_tag?' (#'+l.ear_tag+')':''}</option>`).join('');
   const isLambBorn = transfer?.outcome === 'Lamb Born' || transfer?.lamb_born;
   window._trLambs = [];
+  window._trRemoved = [];
 
   // Ensure flushes are loaded for the source dropdown
   const allFlushes = window._lambingFlushes || window._transferFlushes || window._allFlushes || [];
@@ -11327,9 +11353,14 @@ function showTransferModal(flushId, transfer) {
     const flushSel = document.getElementById('tr-flush-id');
     if (flushSel && transfer.flush_id) flushSel.value = transfer.flush_id;
     db.from('embryo_transfer_lambs').select('*').eq('transfer_id', transfer.id).order('created_at').then(({data}) => {
-      window._trLambs = (data||[]).map(l=>({...l}));
-      // One row per lamb in the count, so sex can be set on an existing result
-      while (window._trLambs.length < (transfer.lamb_count||0)) window._trLambs.push({ ear_tag:'', sex:'', birth_weight:'', lamb_id:'' });
+      window._trLambs = (data||[]).map(l => {
+        const row = {...l}, a = row.lamb_id ? lambById[row.lamb_id] : null;
+        // Linked to a flock animal: the flock profile is the source for tag / sex / weight
+        if (a) { row.ear_tag = a.ear_tag || row.ear_tag; row.sex = a.sex || row.sex; row.birth_weight = a.birth_weight ?? row.birth_weight; }
+        return row;
+      });
+      // One row per lamb in the count, so sex can be set on an existing result (not auto-added to the flock)
+      while (window._trLambs.length < (transfer.lamb_count||0)) window._trLambs.push({ ear_tag:'', sex:'', birth_weight:'', lamb_id:'', add_to_flock:false });
       const el = document.getElementById('tr-lamb-rows');
       if (el) el.innerHTML = renderTrLambRows();
     });
@@ -11343,7 +11374,13 @@ function renderTrLambRows() {
   }
   return window._trLambs.map((lb, i) => `
     <div style="display:flex;gap:0.4rem;align-items:flex-end;margin-bottom:0.5rem;flex-wrap:wrap">
-      ${lb.lamb_id && lambById[lb.lamb_id] ? `<div style="flex-basis:100%;font-size:0.8rem;font-weight:600;color:var(--text)">🐑 <span class="link" onclick="showLamb('${lb.lamb_id}')">${lambById[lb.lamb_id].name}</span></div>` : `<div style="flex-basis:100%;font-size:0.8rem;font-weight:600;color:var(--text2)">🐑 Lamb ${i+1}</div>`}
+      <div style="flex-basis:100%;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap">
+        ${lb.lamb_id && lambById[lb.lamb_id] ? `<span style="font-size:0.8rem;font-weight:600;color:var(--text)">🐑 <span class="link" onclick="showLamb('${lb.lamb_id}')">${lambById[lb.lamb_id].name}</span></span>` : `<span style="font-size:0.8rem;font-weight:600;color:var(--text2)">🐑 Lamb ${i+1}</span>`}
+        <span style="display:flex;gap:0.85rem;align-items:center">
+          ${!lb.lamb_id ? `<label style="font-size:0.75rem;color:var(--text2);display:flex;gap:0.3rem;align-items:center;cursor:pointer;text-transform:none;letter-spacing:0"><input type="checkbox" style="width:auto;margin:0" ${lb.add_to_flock?'checked':''} onchange="trToggleAdd(${i},this.checked)"> Add to flock</label>` : ''}
+          <label style="font-size:0.75rem;color:var(--text2);display:flex;gap:0.3rem;align-items:center;cursor:pointer;text-transform:none;letter-spacing:0"><input type="checkbox" style="width:auto;margin:0" ${lb.died_at_birth?'checked':''} onchange="trToggleDied(${i},this.checked)"> Died at birth</label>
+        </span>
+      </div>
       <div style="flex:1;min-width:80px"><label style="font-size:0.68rem;color:var(--text3);text-transform:uppercase;letter-spacing:0.08em">Ear Tag</label>
         <input style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text);padding:0.45rem 0.6rem;font-size:0.85rem" value="${lb.ear_tag||''}" oninput="window._trLambs[${i}].ear_tag=this.value" placeholder="#tag"></div>
       <div style="flex:1;min-width:70px"><label style="font-size:0.68rem;color:var(--text3);text-transform:uppercase;letter-spacing:0.08em">Sex</label>
@@ -11364,7 +11401,7 @@ function renderTrLambRows() {
 }
 
 function addTrLambRow() {
-  window._trLambs.push({ ear_tag:'', sex:'', birth_weight:'', lamb_id:'' });
+  window._trLambs.push({ ear_tag:'', sex:'', birth_weight:'', lamb_id:'', add_to_flock:true });
   // keep the Lambs Born count at least as big as the number of lamb rows
   const cEl = document.getElementById('tr-lamb-count');
   if (cEl && (parseInt(cEl.value)||0) < window._trLambs.length) cEl.value = window._trLambs.length;
@@ -11376,7 +11413,7 @@ function addTrLambRow() {
 function syncTrLambRows() {
   const n = parseInt(document.getElementById('tr-lamb-count')?.value) || 0;
   const rows = window._trLambs = window._trLambs || [];
-  while (rows.length < n) rows.push({ ear_tag:'', sex:'', birth_weight:'', lamb_id:'' });
+  while (rows.length < n) rows.push({ ear_tag:'', sex:'', birth_weight:'', lamb_id:'', add_to_flock:true });
   while (rows.length > n) {
     const last = rows[rows.length-1];
     if (last.ear_tag || last.sex || last.birth_weight || last.lamb_id) break;
@@ -11386,8 +11423,31 @@ function syncTrLambRows() {
   if (el) el.innerHTML = renderTrLambRows();
 }
 
+function trToggleDied(i, checked) {
+  const r = window._trLambs[i]; if (!r) return;
+  r.died_at_birth = checked;
+  if (checked) r.add_to_flock = false; // a lamb that died isn't added to the flock
+  const el = document.getElementById('tr-lamb-rows'); if (el) el.innerHTML = renderTrLambRows();
+}
+function trToggleAdd(i, checked) {
+  const r = window._trLambs[i]; if (!r) return;
+  r.add_to_flock = checked;
+  if (checked) r.died_at_birth = false;
+  const el = document.getElementById('tr-lamb-rows'); if (el) el.innerHTML = renderTrLambRows();
+}
+
 function removeTrLambRow(i) {
+  const row = window._trLambs[i];
+  const animal = row && row.lamb_id ? lambById[row.lamb_id] : null;
+  if (animal) {
+    if (!confirm(`Remove ${animal.name} from the flock?\n\nThis deletes the animal's flock record when you click Save. It can't be undone.\n\nOK = remove from flock\nCancel = keep it`)) return;
+    window._trRemoved = window._trRemoved || [];
+    window._trRemoved.push(animal.id);
+  }
   window._trLambs.splice(i, 1);
+  // keep the Lambs Born count from exceeding the rows left
+  const cEl = document.getElementById('tr-lamb-count');
+  if (cEl && (parseInt(cEl.value)||0) > window._trLambs.length) cEl.value = window._trLambs.length || '';
   const el = document.getElementById('tr-lamb-rows');
   if (el) el.innerHTML = renderTrLambRows();
 }
@@ -11432,9 +11492,20 @@ function removeTrSource(i) {
   renderTrSources();
 }
 
+let _trSaving = false;
 async function saveTransfer(flushId, id) {
+  if (_trSaving) return; // ignore double-clicks so a lamb can never be added twice
+  _trSaving = true;
+  try { await _saveTransferInner(flushId, id); } finally { _trSaving = false; }
+}
+
+async function _saveTransferInner(flushId, id) {
   const outcome = v('tr-outcome') || 'Pending';
   const lambBorn = outcome === 'Lamb Born';
+  if (lambBorn) {
+    const bad = (window._trLambs||[]).findIndex(lb => !lb.lamb_id && lb.add_to_flock && !lb.sex && !lb.ear_tag);
+    if (bad >= 0) { toast(`Pick a sex for Lamb ${bad+1} (or untick “Add to flock”)`); return; }
+  }
   const basePayload = {
     donor_id: currentLambId,
     recipient_id: v('tr-recip-id')||null,
@@ -11475,18 +11546,108 @@ async function saveTransfer(flushId, id) {
 
   // Save individual lamb rows
   if (transferId && lambBorn) {
+    const rowsArr = window._trLambs || [];
+    const birthDate = v('tr-birth-date') || null;
+    let addedToFlock = 0, updatedInFlock = 0, lambTypeFallback = false;
+    const lambErrors = [];
+
+    // Create flock animals for ticked rows that aren't linked yet (same parents/naming as Record Lambing)
+    const toCreate = rowsArr.filter(lb => !lb.lamb_id && lb.add_to_flock && !lb.died_at_birth && (lb.sex || lb.ear_tag));
+    if (toCreate.length) {
+      const lambFlushId = id ? (v('tr-flush-id') || flushId) : (document.getElementById('tr-src-flush-0')?.value || flushId);
+      const recipId = v('tr-recip-id') || null;
+      const recip = recipId ? lambById[recipId] : null;
+      const eweName = recip ? recip.name : (v('tr-recip-text') || 'Ewe');
+      let dam = recipId, sire = null, ai = null, stext = null;
+      if (lambFlushId) {
+        const { data: fl } = await db.from('embryo_flushes').select('donor_id,sire_id,ai_sire_id,sire_text').eq('id', lambFlushId).single();
+        if (fl) { dam = fl.donor_id || dam; sire = fl.sire_id || null; ai = fl.ai_sire_id || null; stext = fl.sire_text || null; }
+      }
+      for (const lb of toCreate) {
+        const idx = rowsArr.indexOf(lb) + 1;
+        const tag = (lb.ear_tag || '').trim();
+        const sexWord = lb.sex ? lb.sex.toLowerCase() + ' ' : '';
+        const lambRecord = {
+          name: tag ? defaultLambName(null, tag) : `${eweName} ${sexWord}lamb ${idx}`,
+          ear_tag: tag || null,
+          sex: lb.sex || null,
+          dob: birthDate,
+          birth_weight: lb.birth_weight ? parseFloat(lb.birth_weight) : null,
+          dam_id: dam, sire_id: sire, ai_sire_id: ai, sire_text: stext,
+          notes: `ET lamb — recipient: ${eweName}`,
+          status: 'Active',
+          flock_type: 'Lamb',
+          tag_color: TAG_COLORS[(allLambs.length + idx) % TAG_COLORS.length],
+        };
+        let { data: made, error: insErr } = await db.from('lambs').insert(lambRecord).select().single();
+        if (insErr) { // database may not accept the "Lamb" flock type yet
+          ({ data: made, error: insErr } = await db.from('lambs').insert({ ...lambRecord, flock_type: 'Show' }).select().single());
+          if (!insErr) lambTypeFallback = true;
+        }
+        if (insErr) { lambErrors.push(insErr.message || String(insErr)); continue; }
+        lb.lamb_id = made.id; lb.add_to_flock = false; addedToFlock++;
+      }
+    }
+
+    // Push edits made here onto lambs that are already linked to a flock animal
+    for (const lb of rowsArr) {
+      const a = lb.lamb_id ? lambById[lb.lamb_id] : null;
+      if (!a) continue;
+      const upd = {};
+      if (lb.sex && lb.sex !== a.sex) upd.sex = lb.sex;
+      if (lb.died_at_birth && a.status !== 'Deceased') { upd.status = 'Deceased'; upd.status_date = birthDate; upd.status_note = 'Died at birth'; }
+      else if (!lb.died_at_birth && a.status === 'Deceased' && a.status_note === 'Died at birth') { upd.status = 'Active'; upd.status_date = null; upd.status_note = null; }
+      const tag = (lb.ear_tag || '').trim();
+      if (tag && tag !== a.ear_tag) {
+        const clash = allLambs.find(x => x.id !== a.id && x.status === 'Active' && x.ear_tag === tag);
+        if (clash) toast(`Tag #${tag} is already used by ${clash.name} — not changed on ${a.name}`);
+        else { upd.ear_tag = tag; if (!a.ear_tag) upd.name = defaultLambName(a, tag); }
+      }
+      const bw = lb.birth_weight !== '' && lb.birth_weight != null ? parseFloat(lb.birth_weight) : null;
+      if (bw != null && !isNaN(bw) && bw !== a.birth_weight) upd.birth_weight = bw;
+      if (Object.keys(upd).length) {
+        const { error } = await db.from('lambs').update(upd).eq('id', a.id);
+        if (error) lambErrors.push(error.message); else updatedInFlock++;
+      }
+    }
+    if (addedToFlock || updatedInFlock) await loadLambs();
+    if (lambTypeFallback) toast('Lambs were added to the Show flock — run the Lamb flock-type SQL to enable the Lamb type');
+    else if (addedToFlock) toast(`🐑 ${addedToFlock} lamb${addedToFlock!==1?'s':''} added to the flock`);
+    if (lambErrors.length) alert(`Some lamb changes could not be saved to the flock:\n\n${lambErrors[0]}`);
+
     await db.from('embryo_transfer_lambs').delete().eq('transfer_id', transferId);
-    const lambRows = (window._trLambs||[]).filter(lb => lb.ear_tag || lb.lamb_id || lb.sex || lb.birth_weight);
+    const lambRows = (window._trLambs||[]).filter(lb => lb.ear_tag || lb.lamb_id || lb.sex || lb.birth_weight || lb.died_at_birth);
     if (lambRows.length > 0) {
-      await db.from('embryo_transfer_lambs').insert(lambRows.map(lb => ({
+      const mkRows = withDied => lambRows.map(lb => ({
         transfer_id: transferId,
         ear_tag: lb.ear_tag||null,
         sex: lb.sex||null,
         birth_weight: lb.birth_weight ? parseFloat(lb.birth_weight) : null,
-        lamb_id: lb.lamb_id||null
-      })));
+        lamb_id: lb.lamb_id||null,
+        ...(withDied ? { died_at_birth: !!lb.died_at_birth } : {})
+      }));
+      const anyDied = lambRows.some(lb => lb.died_at_birth);
+      let { error: rowErr } = await db.from('embryo_transfer_lambs').insert(mkRows(anyDied));
+      if (rowErr && anyDied) { // died_at_birth column not added to the database yet
+        ({ error: rowErr } = await db.from('embryo_transfer_lambs').insert(mkRows(false)));
+        if (!rowErr) alert('Saved, but "Died at birth" was NOT stored — the database column is missing. Run the died_at_birth SQL in Supabase, then tick it again and save.');
+      }
+      if (rowErr) alert('Could not save the lamb list: ' + rowErr.message);
     }
+
+    // Lambs removed with ✕ (after confirming): delete them from the flock, clearing references first like Delete Lamb does
+    const removed = [...new Set(window._trRemoved || [])];
+    for (const aid of removed) {
+      await db.from('lambs').update({ sire_id: null }).eq('sire_id', aid);
+      await db.from('lambs').update({ dam_id: null }).eq('dam_id', aid);
+      await db.from('breeding_records').update({ sire_id: null }).eq('sire_id', aid);
+      await db.from('ai_rams').update({ dam_lamb_id: null }).eq('dam_lamb_id', aid);
+      const { error: delErr } = await db.from('lambs').delete().eq('id', aid);
+      if (delErr) toast('Could not delete a removed lamb from the flock — check for linked records');
+    }
+    if (removed.length) { await loadLambs(); toast(`${removed.length} lamb${removed.length!==1?'s':''} removed from the flock`); }
   }
+  window._trRemoved = [];
   window._trLambs = [];
   if (window._brResultCallback) {
     const cb = window._brResultCallback; window._brResultCallback = null; cb();
