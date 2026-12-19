@@ -8834,6 +8834,7 @@ async function renderInvoices() {
       <td style="padding:0.65rem 1rem;text-align:center;white-space:nowrap" onclick="event.stopPropagation()">
         <button class="btn-icon btn-sm" onclick="openInvoice('${inv.id}')" title="Edit">✏️</button>
         <button class="btn-icon btn-sm" onclick="printInvoice('${inv.id}')" title="Print/PDF">🖨️</button>
+        <button class="btn-icon btn-sm" onclick="duplicateInvoice('${inv.id}')" title="Duplicate as new draft">📋</button>
         <button class="btn-icon btn-sm" onclick="deleteInvoice('${inv.id}')" style="color:var(--danger)" title="Delete">🗑</button>
       </td>
     </tr>`;
@@ -8874,13 +8875,44 @@ async function renderInvoices() {
     </div></div>`}`;
 }
 
-async function openNewInvoice() {
+async function nextInvoiceNumber() {
   const { data: last } = await db.from('invoices').select('invoice_number').order('created_at', {ascending:false}).limit(1).single();
   let nextNum = 'INV-001';
   if (last?.invoice_number) {
     const match = last.invoice_number.match(/(\d+)$/);
     if (match) nextNum = 'INV-' + String(parseInt(match[1]) + 1).padStart(3, '0');
   }
+  return nextNum;
+}
+
+async function duplicateInvoice(id) {
+  const [{ data: src }, { data: items }] = await Promise.all([
+    db.from('invoices').select('*').eq('id', id).single(),
+    db.from('invoice_items').select('*').eq('invoice_id', id),
+  ]);
+  if (!src) { toast('Invoice not found'); return; }
+  const copy = { ...src };
+  ['id','created_at','updated_at'].forEach(k => delete copy[k]);
+  copy.invoice_number = await nextInvoiceNumber();
+  copy.invoice_date = new Date().toISOString().slice(0,10);
+  copy.status = 'Draft';
+  const { data: inv, error } = await db.from('invoices').insert(copy).select().single();
+  if (error || !inv?.id) { toast('Could not duplicate invoice'); return; }
+  if ((items||[]).length) {
+    const rows = items.map(it => {
+      const r = { ...it };
+      ['id','created_at','updated_at'].forEach(k => delete r[k]);
+      r.invoice_id = inv.id;
+      return r;
+    });
+    await db.from('invoice_items').insert(rows);
+  }
+  toast('Draft ' + inv.invoice_number + ' created');
+  openInvoice(inv.id);
+}
+
+async function openNewInvoice() {
+  const nextNum = await nextInvoiceNumber();
   const today = new Date().toISOString().slice(0,10);
   const { data: inv } = await db.from('invoices').insert({
     invoice_number: nextNum, invoice_date: today, status: 'Draft', total: 0, subtotal: 0, tax_rate: 0, tax_amount: 0
@@ -8940,6 +8972,7 @@ function renderInvoiceEditor() {
           ${statuses.map(s=>`<option ${inv.status===s?'selected':''}>${s}</option>`).join('')}
         </select>
         <button class="btn btn-secondary btn-sm" onclick="printInvoice('${inv.id}')">🖨️ Print / PDF</button>
+        <button class="btn btn-secondary btn-sm" onclick="duplicateInvoice('${inv.id}')">📋 Duplicate</button>
         <button class="btn btn-primary btn-sm" onclick="saveInvoiceAll()">💾 Save</button>
       </div>
     </div>
@@ -8955,7 +8988,11 @@ function renderInvoiceEditor() {
       <div class="card" style="padding:1rem">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.6rem">
           <div style="font-size:0.72rem;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:0.07em">From</div>
-          <button type="button" class="btn btn-secondary btn-sm" style="font-size:0.7rem;padding:0.15rem 0.5rem" onclick="invFillFrom()">↩ Reset from Settings</button>
+          <div style="display:flex;gap:0.3rem;flex-wrap:wrap;justify-content:flex-end">
+            <button type="button" class="btn btn-secondary btn-sm" style="font-size:0.7rem;padding:0.15rem 0.5rem" onclick="invFillFrom('personal')">👤 Personal</button>
+            <button type="button" class="btn btn-secondary btn-sm" style="font-size:0.7rem;padding:0.15rem 0.5rem" onclick="invFillFrom('business')">🏢 Business</button>
+            <button type="button" class="btn btn-secondary btn-sm" style="font-size:0.7rem;padding:0.15rem 0.5rem" onclick="invFillFrom()">↩ Reset from Settings</button>
+          </div>
         </div>
         <div class="field"><label>Name / Business</label><input id="inv-from-name" onchange="saveInvoiceField('from_name',this.value)" value="${fromName}" placeholder="Farm or business name"></div>
         <div class="field"><label>Contact Name</label><input id="inv-from-contact" onchange="saveInvoiceField('from_contact',this.value)" value="${fromContact}" placeholder="Owner or contact"></div>
@@ -9011,9 +9048,10 @@ async function saveInvoiceField(field, value) {
   window._currentInvoice[field] = value;
 }
 
-function invFillFrom() {
+function invFillFrom(type) {
   const p = getFarmProfile();
-  const name = p.type==='business' ? (p.bizname||p.name||'') : (p.name||'');
+  const t = type || p.type;
+  const name = t==='business' ? (p.bizname||p.name||'') : (p.name||'');
   const addr = [p.street, [p.city,p.state,p.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
   const set = (id, val) => { const el = document.getElementById(id); if (el) el.value = val||''; };
   set('inv-from-name', name);
