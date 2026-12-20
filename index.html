@@ -726,6 +726,7 @@ async function loadCustomProducts() {
 
 // ── NAVIGATION ────────────────────────────────────────
 function showPage(page) {
+  if (typeof invGuard === 'function' && invGuard(() => showPage(page))) return;
   closeMobileMenu();
   currentPage = page;
   currentLambId = null;
@@ -8891,33 +8892,83 @@ async function duplicateInvoice(id) {
     db.from('invoice_items').select('*').eq('invoice_id', id),
   ]);
   if (!src) { toast('Invoice not found'); return; }
+  if (invGuard(() => duplicateInvoice(id))) return;
   const copy = { ...src };
   ['id','created_at','updated_at'].forEach(k => delete copy[k]);
   copy.invoice_number = await nextInvoiceNumber();
   copy.invoice_date = new Date().toISOString().slice(0,10);
   copy.status = 'Draft';
-  const { data: inv, error } = await db.from('invoices').insert(copy).select().single();
-  if (error || !inv?.id) { toast('Could not duplicate invoice'); return; }
-  if ((items||[]).length) {
-    const rows = items.map(it => {
-      const r = { ...it };
-      ['id','created_at','updated_at'].forEach(k => delete r[k]);
-      r.invoice_id = inv.id;
-      return r;
-    });
-    await db.from('invoice_items').insert(rows);
-  }
-  toast('Draft ' + inv.invoice_number + ' created');
-  openInvoice(inv.id);
+  copy.id = 'new';
+  copy._isNew = true;
+  window._currentInvoice = copy;
+  window._currentInvoiceItems = (items||[]).map(it => ({
+    id: invTmpId(), invoice_id: null, lamb_id: it.lamb_id||null, description: it.description,
+    quantity: it.quantity, unit_price: it.unit_price, total: it.total
+  }));
+  toast('Draft created — click Save to keep it');
+  renderInvoiceEditor();
 }
 
+let _invTmpCounter = 0;
+function invTmpId() { return 'tmp-' + Date.now() + '-' + (++_invTmpCounter); }
+
+// Warn before leaving a brand-new invoice that hasn't been saved yet.
+// Returns true if it showed the warning (caller should stop and wait).
+function invFormState() {
+  const st = {};
+  document.querySelectorAll('#main-content [id^="inv-"]').forEach(el => {
+    if ('value' in el) st[el.id] = el.value;
+  });
+  return st;
+}
+// True when an existing invoice is open in the editor with edits that haven't been saved.
+function invDirty() {
+  const inv = window._currentInvoice;
+  if (!inv || inv._isNew || !window._invSnap || !document.getElementById('inv-number')) return false;
+  return JSON.stringify(invFormState()) !== JSON.stringify(window._invSnap);
+}
+function invGuard(proceed) {
+  if (!window._currentInvoice?._isNew && !invDirty()) return false;
+  window._invProceed = proceed;
+  showModal(`
+    <div class="modal-header"><div class="modal-title">⚠️ Unsaved Invoice</div><button class="modal-close" onclick="invGuardKeep()">✕</button></div>
+    <div style="padding:0.5rem 0 1rem;color:var(--text)">${window._currentInvoice?._isNew ? "This invoice hasn't been saved yet. If you leave now it will be discarded." : "You have unsaved changes to this invoice. If you leave now they will be lost."}</div>
+    <div class="modal-actions">
+      <button class="btn btn-secondary" onclick="invGuardKeep()">Keep Editing</button>
+      <button class="btn btn-secondary" style="color:var(--danger)" onclick="invGuardDiscard()">Discard</button>
+      <button class="btn btn-primary" onclick="invGuardSave()">💾 Save Invoice</button>
+    </div>`);
+  return true;
+}
+function invGuardKeep() { window._invProceed = null; closeModal(); }
+function invGuardDiscard() {
+  const go = window._invProceed; window._invProceed = null;
+  window._currentInvoice = null; window._currentInvoiceItems = [];
+  closeModal();
+  if (go) go();
+}
+async function invGuardSave() {
+  const go = window._invProceed; window._invProceed = null;
+  closeModal();
+  await saveInvoiceAll();
+  if (window._currentInvoice?._isNew || invDirty()) return; // save failed, stay put
+  if (go) go();
+}
+function invBack() { if (!invGuard(() => renderInvoices())) renderInvoices(); }
+window.addEventListener('beforeunload', e => {
+  if (currentPage === 'invoices' && (window._currentInvoice?._isNew || invDirty())) { e.preventDefault(); e.returnValue = ''; }
+});
+
 async function openNewInvoice() {
+  if (invGuard(() => openNewInvoice())) return;
   const nextNum = await nextInvoiceNumber();
   const today = new Date().toISOString().slice(0,10);
-  const { data: inv } = await db.from('invoices').insert({
+  window._currentInvoice = {
+    id: 'new', _isNew: true,
     invoice_number: nextNum, invoice_date: today, status: 'Draft', total: 0, subtotal: 0, tax_rate: 0, tax_amount: 0
-  }).select().single();
-  if (inv?.id) openInvoice(inv.id);
+  };
+  window._currentInvoiceItems = [];
+  renderInvoiceEditor();
 }
 
 async function openInvoice(id) {
@@ -8964,15 +9015,15 @@ function renderInvoiceEditor() {
   document.getElementById('main-content').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;flex-wrap:wrap;gap:0.75rem">
       <div>
-        <button class="btn btn-secondary btn-sm" onclick="renderInvoices()" style="margin-right:0.5rem">← Back</button>
-        <span style="font-size:1.1rem;font-weight:700;color:var(--text)">${inv.invoice_number||'Invoice'}</span>
+        <button class="btn btn-secondary btn-sm" onclick="invBack()" style="margin-right:0.5rem">← Back</button>
+        <span style="font-size:1.1rem;font-weight:700;color:var(--text)">${inv.invoice_number||'Invoice'}</span>${inv._isNew?'<span style="margin-left:0.6rem;font-size:0.72rem;font-weight:600;background:#fef3c7;color:#92400e;padding:0.15rem 0.5rem;border-radius:1rem">Not saved yet</span>':''}
       </div>
       <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
         <select id="inv-status" onchange="saveInvoiceField('status',this.value)" style="padding:0.35rem 0.65rem;font-size:0.82rem;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text)">
           ${statuses.map(s=>`<option ${inv.status===s?'selected':''}>${s}</option>`).join('')}
         </select>
         <button class="btn btn-secondary btn-sm" onclick="printInvoice('${inv.id}')">🖨️ Print / PDF</button>
-        <button class="btn btn-secondary btn-sm" onclick="duplicateInvoice('${inv.id}')">📋 Duplicate</button>
+        ${inv._isNew?'':`<button class="btn btn-secondary btn-sm" onclick="duplicateInvoice('${inv.id}')">📋 Duplicate</button>`}
         <button class="btn btn-primary btn-sm" onclick="saveInvoiceAll()">💾 Save</button>
       </div>
     </div>
@@ -9040,11 +9091,16 @@ function renderInvoiceEditor() {
         </div>
       </div>
     </div>`;
+  window._invSnap = invFormState();
 }
 
 async function saveInvoiceField(field, value) {
   if (!window._currentInvoice) return;
-  await db.from('invoices').update({ [field]: value }).eq('id', window._currentInvoice.id);
+  if (window._invSnap) {
+    const elId = {invoice_number:'inv-number', status:'inv-status', notes:'inv-notes'}[field] || 'inv-' + field.replace('_','-');
+    if (elId in window._invSnap) window._invSnap[elId] = value;
+  }
+  if (!window._currentInvoice._isNew) await db.from('invoices').update({ [field]: value }).eq('id', window._currentInvoice.id);
   window._currentInvoice[field] = value;
 }
 
@@ -9065,45 +9121,47 @@ function invFillFrom(type) {
 async function saveInvoiceAll() {
   if (!window._currentInvoice) return;
   const id = window._currentInvoice.id;
+  const isNew = !!window._currentInvoice._isNew;
   const items = window._currentInvoiceItems || [];
   const subtotal = items.reduce((s,i) => s+(i.total||0), 0);
   const taxRate = parseFloat(document.getElementById('inv-tax')?.value) || 0;
   const taxAmt = subtotal * (taxRate/100);
   const total = subtotal + taxAmt;
-  await db.from('invoices').update({
-    invoice_number: document.getElementById('inv-number')?.value,
-    invoice_date: document.getElementById('inv-date')?.value,
-    from_name: document.getElementById('inv-from-name')?.value,
-    from_contact: document.getElementById('inv-from-contact')?.value,
-    from_address: document.getElementById('inv-from-address')?.value,
-    from_phone: document.getElementById('inv-from-phone')?.value,
-    from_email: document.getElementById('inv-from-email')?.value,
-    from_ein: document.getElementById('inv-from-ein')?.value,
-    buyer_name: document.getElementById('inv-buyer')?.value,
-    buyer_address: document.getElementById('inv-address')?.value,
-    buyer_email: document.getElementById('inv-email')?.value,
-    buyer_phone: document.getElementById('inv-phone')?.value,
-    notes: document.getElementById('inv-notes')?.value,
-    status: document.getElementById('inv-status')?.value,
+  const v = k => document.getElementById(k)?.value;
+  const fields = {
+    invoice_number: v('inv-number'),
+    invoice_date: v('inv-date'),
+    from_name: v('inv-from-name'),
+    from_contact: v('inv-from-contact'),
+    from_address: v('inv-from-address'),
+    from_phone: v('inv-from-phone'),
+    from_email: v('inv-from-email'),
+    from_ein: v('inv-from-ein'),
+    buyer_name: v('inv-buyer'),
+    buyer_address: v('inv-address'),
+    buyer_email: v('inv-email'),
+    buyer_phone: v('inv-phone'),
+    notes: v('inv-notes'),
+    status: v('inv-status'),
     tax_rate: taxRate, tax_amount: taxAmt, subtotal, total,
-  }).eq('id', id);
-  Object.assign(window._currentInvoice, {
-    invoice_number: document.getElementById('inv-number')?.value,
-    invoice_date: document.getElementById('inv-date')?.value,
-    from_name: document.getElementById('inv-from-name')?.value,
-    from_contact: document.getElementById('inv-from-contact')?.value,
-    from_address: document.getElementById('inv-from-address')?.value,
-    from_phone: document.getElementById('inv-from-phone')?.value,
-    from_email: document.getElementById('inv-from-email')?.value,
-    from_ein: document.getElementById('inv-from-ein')?.value,
-    buyer_name: document.getElementById('inv-buyer')?.value,
-    buyer_address: document.getElementById('inv-address')?.value,
-    buyer_email: document.getElementById('inv-email')?.value,
-    buyer_phone: document.getElementById('inv-phone')?.value,
-    notes: document.getElementById('inv-notes')?.value,
-    status: document.getElementById('inv-status')?.value,
-    subtotal, tax_rate: taxRate, tax_amount: taxAmt, total,
-  });
+  };
+  if (isNew) {
+    const { data: inv, error } = await db.from('invoices').insert(fields).select().single();
+    if (error || !inv?.id) { toast('Could not save invoice'); return; }
+    let saved = [];
+    if (items.length) {
+      const { data: its } = await db.from('invoice_items').insert(items.map(it => ({
+        invoice_id: inv.id, lamb_id: it.lamb_id||null, description: it.description,
+        quantity: it.quantity, unit_price: it.unit_price, total: it.total
+      }))).select();
+      saved = its || [];
+    }
+    window._currentInvoice = inv;
+    window._currentInvoiceItems = saved;
+  } else {
+    await db.from('invoices').update(fields).eq('id', id);
+    Object.assign(window._currentInvoice, fields);
+  }
   toast('Invoice saved');
   renderInvoiceEditor();
 }
@@ -9115,7 +9173,7 @@ async function updateInvoiceTax(rate) {
   const taxAmt = subtotal * (parseFloat(rate)||0) / 100;
   const total = subtotal + taxAmt;
   Object.assign(window._currentInvoice, { tax_rate: parseFloat(rate)||0, tax_amount: taxAmt, total });
-  await db.from('invoices').update({ tax_rate: parseFloat(rate)||0, tax_amount: taxAmt, subtotal, total }).eq('id', window._currentInvoice.id);
+  if (!window._currentInvoice._isNew) await db.from('invoices').update({ tax_rate: parseFloat(rate)||0, tax_amount: taxAmt, subtotal, total }).eq('id', window._currentInvoice.id);
   renderInvoiceEditor();
 }
 
@@ -9256,10 +9314,12 @@ async function saveInvoiceItem(editId) {
   const total = qty * price;
 
   if (editId) {
-    await db.from('invoice_items').update({ lamb_id: lambId||null, description: desc, quantity: qty, unit_price: price, total }).eq('id', editId);
+    if (!window._currentInvoice._isNew) await db.from('invoice_items').update({ lamb_id: lambId||null, description: desc, quantity: qty, unit_price: price, total }).eq('id', editId);
     window._currentInvoiceItems = (window._currentInvoiceItems||[]).map(i => i.id===editId ? {...i, lamb_id:lambId||null, description:desc, quantity:qty, unit_price:price, total} : i);
   } else {
-    const { data: item } = await db.from('invoice_items').insert({ invoice_id: window._currentInvoice.id, lamb_id: lambId||null, description: desc, quantity: qty, unit_price: price, total }).select().single();
+    let item;
+    if (window._currentInvoice._isNew) item = { id: invTmpId(), invoice_id: null, lamb_id: lambId||null, description: desc, quantity: qty, unit_price: price, total };
+    else ({ data: item } = await db.from('invoice_items').insert({ invoice_id: window._currentInvoice.id, lamb_id: lambId||null, description: desc, quantity: qty, unit_price: price, total }).select().single());
     if (item) window._currentInvoiceItems = [...(window._currentInvoiceItems||[]), item];
   }
   // Recalc totals
@@ -9267,7 +9327,7 @@ async function saveInvoiceItem(editId) {
   const taxRate = window._currentInvoice.tax_rate || 0;
   const taxAmt = subtotal * (taxRate/100);
   const invTotal = subtotal + taxAmt;
-  await db.from('invoices').update({ subtotal, tax_amount: taxAmt, total: invTotal }).eq('id', window._currentInvoice.id);
+  if (!window._currentInvoice._isNew) await db.from('invoices').update({ subtotal, tax_amount: taxAmt, total: invTotal }).eq('id', window._currentInvoice.id);
   Object.assign(window._currentInvoice, { subtotal, tax_amount: taxAmt, total: invTotal });
   toast(editId ? 'Item updated' : 'Item added');
   closeModal();
@@ -9277,12 +9337,12 @@ async function saveInvoiceItem(editId) {
 function editInvoiceItem(id) { openAddInvoiceItem(id); }
 
 async function deleteInvoiceItem(id) {
-  await db.from('invoice_items').delete().eq('id', id);
+  if (!window._currentInvoice._isNew) await db.from('invoice_items').delete().eq('id', id);
   window._currentInvoiceItems = (window._currentInvoiceItems||[]).filter(i => i.id !== id);
   const subtotal = (window._currentInvoiceItems||[]).reduce((s,i)=>s+(i.total||0),0);
   const taxAmt = subtotal * ((window._currentInvoice.tax_rate||0)/100);
   const invTotal = subtotal + taxAmt;
-  await db.from('invoices').update({ subtotal, tax_amount: taxAmt, total: invTotal }).eq('id', window._currentInvoice.id);
+  if (!window._currentInvoice._isNew) await db.from('invoices').update({ subtotal, tax_amount: taxAmt, total: invTotal }).eq('id', window._currentInvoice.id);
   Object.assign(window._currentInvoice, { subtotal, tax_amount: taxAmt, total: invTotal });
   toast('Item removed');
   renderInvoiceEditor();
