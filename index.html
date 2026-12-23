@@ -1045,7 +1045,7 @@ async function renderDashboard() {
   const [{ data: breedRecs }, { data: transfers }, { data: weights }, { data: healthRecs }, { data: activeHealthRecsRaw }, { data: lcProtocols }, { data: lcSteps }, { data: lcCompletions }, { data: lambingRecs }] = await Promise.all([
     db.from('breeding_records').select('*').order('expected_lamb_date'),
     db.from('embryo_transfers').select('*, embryo_flushes(flush_date,breed_date,flush_type,donor_id,sire_id,ai_sire_id,sire_text)'),
-    db.from('weight_records').select('*').order('weigh_date', {ascending:false}).limit(50),
+    db.from('weight_records').select('*').order('date', {ascending:false}).limit(50),
     db.from('health_records').select('*').order('date', {ascending:false}).limit(30),
     db.from('health_records').select('*').order('withdrawal_date'),
     db.from('lifecycle_protocols').select('*').eq('active', true),
@@ -1093,7 +1093,7 @@ async function renderDashboard() {
 
   // Recent activity (last 5 weights + health)
   const recentActivity = [
-    ...(weights||[]).slice(0,5).map(w => { const l=lambById[w.lamb_id]; return { date:w.weigh_date, icon:'⚖️', text:`${l?.name||'?'} — ${w.weight} lbs`, lambId:w.lamb_id }; }),
+    ...(weights||[]).slice(0,5).map(w => { const l=lambById[w.lamb_id]; return { date:w.date, icon:'⚖️', text:`${l?.name||'?'} — ${w.weight_lbs} lbs`, lambId:w.lamb_id }; }),
     ...(healthRecs||[]).slice(0,5).map(h => { const l=lambById[h.lamb_id]; return { date:h.date, icon:'💊', text:`${l?.name||'?'} — ${h.product||h.type}`, lambId:h.lamb_id }; }),
   ].filter(a => a.date).sort((a,b)=>(b.date||'').localeCompare(a.date||'')).slice(0,8);
 
@@ -1708,10 +1708,11 @@ async function saveBulkEntry(type) {
     const inserts = checked.map(lambId => {
       const weight = parseFloat(document.querySelector(`.bulk-value[data-id="${lambId}"]`)?.value);
       const notes = document.querySelector(`.bulk-notes[data-id="${lambId}"]`)?.value || '';
-      return weight ? { lamb_id: lambId, weight, weigh_date: date, weigh_time: timeVal||null, notes } : null;
+      return weight ? { lamb_id: lambId, weight_lbs: weight, date, weigh_time: timeVal||null, notes } : null;
     }).filter(Boolean);
     if (inserts.length === 0) { toast('Enter at least one weight'); return; }
-    await db.from('weight_records').insert(inserts);
+    const { error } = await db.from('weight_records').insert(inserts);
+    if (error) { toast('Weights not saved: ' + error.message); return; }
     toast(`⚖️ ${inserts.length} weight${inserts.length!==1?'s':''} saved`);
 
   } else if (type === 'treatment') {
@@ -2187,7 +2188,8 @@ async function saveQuickEntry() {
   if (_qeType === 'weight') {
     const weight = parseFloat(document.getElementById('qe-weight')?.value);
     if (!weight) { toast('Enter a weight'); return; }
-    await db.from('weight_records').insert({ lamb_id: lambId, weight, weigh_date: date, notes });
+    const { error } = await db.from('weight_records').insert({ lamb_id: lambId, weight_lbs: weight, date, notes });
+    if (error) { toast('Weight not saved: ' + error.message); return; }
     toast(`⚖️ ${lamb?.name} — ${weight} lbs saved`);
 
   } else if (_qeType === 'treatment') {
