@@ -306,21 +306,11 @@
     <h1>Flock Health Ledger</h1>
     <p id="login-farm-name">Van Nurden Family Genetics</p>
     <div class="login-error" id="login-error"></div>
-    <div id="biometric-btn-wrap" style="display:none;margin-bottom:0.75rem">
-      <button class="btn btn-primary" id="biometric-btn" style="width:100%;justify-content:center;background:var(--surface2);color:var(--text);border:1px solid var(--border);font-size:1rem" onclick="loginWithBiometric()">
-        <span style="font-size:1.3rem">🔒</span> Sign in with Face ID / Fingerprint
-      </button>
-      <div style="display:flex;align-items:center;gap:0.5rem;margin:0.75rem 0">
-        <div style="flex:1;height:1px;background:var(--border)"></div>
-        <span style="font-size:0.75rem;color:var(--text3)">or</span>
-        <div style="flex:1;height:1px;background:var(--border)"></div>
-      </div>
-    </div>
-    <div class="field"><label>Password</label><input type="password" id="login-password" placeholder="Enter flock password" onkeydown="if(event.key==='Enter')doLogin()"></div>
-    <button class="btn btn-primary" style="width:100%;justify-content:center" onclick="doLogin()">Sign In</button>
-    <div id="biometric-setup-wrap" style="display:none;margin-top:0.75rem;text-align:center">
-      <button onclick="registerBiometric()" style="background:none;border:none;color:var(--accent);cursor:pointer;font-size:0.8rem;text-decoration:underline">Set up Face ID / Fingerprint for this device</button>
-    </div>
+    <form id="login-form" onsubmit="event.preventDefault();doLogin()">
+      <div class="field"><label for="login-email">Email</label><input type="email" id="login-email" autocomplete="username" required></div>
+      <div class="field"><label for="login-password">Password</label><input type="password" id="login-password" autocomplete="current-password" required></div>
+      <button type="submit" class="btn btn-primary" id="login-btn" style="width:100%;justify-content:center">Sign In</button>
+    </form>
   </div>
 </div>
 
@@ -404,7 +394,6 @@
 <script>
 const SUPABASE_URL = 'https://fmdnazihkanqflnabkcy.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZtZG5hemloa2FucWZsbmFia2N5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYyOTUzMzMsImV4cCI6MjA5MTg3MTMzM30.tzR7CNxZ9RtZgtKkRNC3UUp1_hTjgoI8kL5rt_tRPyk';
-const FLOCK_PASSWORD = 'flock2024';
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const BASE_VACCINES = ['CDT (Clostridium/Tetanus)','Overeating Disease','Foot Rot','Caseous Lymphadenitis (CL)','Rabies'];
@@ -432,135 +421,74 @@ let flockSearch = '';
 let confirmingDelete = null;
 
 // ── AUTH ──────────────────────────────────────────────
-function doLogin() {
-  const pw = document.getElementById('login-password').value;
-  if (pw === FLOCK_PASSWORD) {
-    grantAccess();
-    // After first successful password login, offer to set up biometrics
-    if (window.PublicKeyCredential && !localStorage.getItem('flock_passkey_id')) {
-      setTimeout(() => {
-        const wrap = document.getElementById('biometric-setup-wrap');
-        if (wrap) wrap.style.display = 'block';
-      }, 100);
+// Each person signs in with their own Supabase account. The database only answers
+// people listed in app_members (see supabase/README.md); the checks here just decide
+// which screen to show.
+let signedInUserId = null; // whose data is loaded on this page
+let isAdmin = false; // only the admin login is offered password changes, so nobody changes the shared one by accident
+
+function showLogin(message) {
+  document.getElementById('login-screen').style.display = 'flex';
+  document.getElementById('app').style.display = 'none';
+  document.getElementById('login-password').value = '';
+  const el = document.getElementById('login-error');
+  el.textContent = message || '';
+  el.style.display = message ? 'block' : 'none';
+}
+
+async function doLogin() {
+  const btn = document.getElementById('login-btn');
+  btn.disabled = true;
+  try {
+    const { data, error } = await db.auth.signInWithPassword({
+      email: document.getElementById('login-email').value.trim(),
+      password: document.getElementById('login-password').value,
+    });
+    if (error) {
+      showLogin(error.code === 'invalid_credentials'
+        ? 'Incorrect email or password. Please try again.'
+        : 'Could not sign in: ' + error.message);
+      return;
     }
-  } else {
-    const el = document.getElementById('login-error');
-    el.textContent = 'Incorrect password. Please try again.';
-    el.style.display = 'block';
+    await enterApp(data.user);
+  } finally {
+    btn.disabled = false;
   }
 }
 
-function grantAccess() {
+async function enterApp(user) {
+  const { data, error } = await db.from('app_members').select('is_admin').eq('user_id', user.id).maybeSingle();
+  if (error) { showLogin('Could not check your access. Check your connection and try again.'); return; }
+  if (!data) {
+    await db.auth.signOut({ scope: 'local' });
+    showLogin('This account has not been given access. Ask the flock owner to add you.');
+    return;
+  }
+  isAdmin = data.is_admin;
+  document.getElementById('login-password').value = '';
   document.getElementById('login-screen').style.display = 'none';
   document.getElementById('app').style.display = 'flex';
   document.getElementById('login-error').style.display = 'none';
-  init();
+  // Same person signing back in after a timeout: keep what they had open.
+  if (signedInUserId === user.id) return;
+  // Someone else signing in on this page: start clean with their session.
+  if (signedInUserId) { location.reload(); return; }
+  signedInUserId = user.id;
+  await init();
 }
 
-// ── WEBAUTHN / BIOMETRIC LOGIN ─────────────────────────
-// Uses the browser's built-in WebAuthn API (Face ID on iPhone, fingerprint on Android/Mac)
-// Credentials never leave the device — only a credential ID is stored in localStorage.
-
-const WA_RP_ID = location.hostname || 'localhost';
-const WA_RP_NAME = 'Flock Health Ledger';
-const WA_USER_ID = new TextEncoder().encode('flock-user');
-const WA_USER_NAME = 'flock@hiddenCreek';
-
-async function initBiometricUI() {
-  if (!window.PublicKeyCredential) return; // browser doesn't support WebAuthn
-  const credId = localStorage.getItem('flock_passkey_id');
-  if (credId) {
-    // Credential already registered — show the Face ID button and auto-attempt
-    const wrap = document.getElementById('biometric-btn-wrap');
-    if (wrap) wrap.style.display = 'block';
-    // Auto-attempt on load (feels native — user just sees the Face ID prompt)
-    await loginWithBiometric(true);
-  } else {
-    // No credential yet — show "Set up" link after DOM is ready
-    const setupWrap = document.getElementById('biometric-setup-wrap');
-    if (setupWrap) setupWrap.style.display = 'block';
-  }
+// Stay signed in on this device until Sign Out.
+async function restoreSession() {
+  const { data } = await db.auth.getSession();
+  if (data.session) await enterApp(data.session.user);
 }
 
-async function registerBiometric() {
-  if (!window.PublicKeyCredential) {
-    alert('This browser does not support biometric login.');
-    return;
-  }
-  try {
-    const challenge = crypto.getRandomValues(new Uint8Array(32));
-    const credential = await navigator.credentials.create({
-      publicKey: {
-        challenge,
-        rp: { name: WA_RP_NAME, id: WA_RP_ID },
-        user: { id: WA_USER_ID, name: WA_USER_NAME, displayName: 'Flock User' },
-        pubKeyCredParams: [
-          { type: 'public-key', alg: -7 },   // ES256
-          { type: 'public-key', alg: -257 },  // RS256
-        ],
-        authenticatorSelection: {
-          authenticatorAttachment: 'platform', // built-in sensor (Face ID / Touch ID)
-          userVerification: 'required',
-          residentKey: 'preferred',
-        },
-        timeout: 60000,
-        attestation: 'none',
-      }
-    });
-    // Store the credential ID in localStorage
-    const credId = btoa(String.fromCharCode(...new Uint8Array(credential.rawId)));
-    localStorage.setItem('flock_passkey_id', credId);
-    // Show the Face ID button
-    const btnWrap = document.getElementById('biometric-btn-wrap');
-    if (btnWrap) btnWrap.style.display = 'block';
-    const setupWrap = document.getElementById('biometric-setup-wrap');
-    if (setupWrap) setupWrap.style.display = 'none';
-    alert('Face ID / Fingerprint set up! You can now use it to sign in on this device.');
-  } catch (err) {
-    if (err.name !== 'NotAllowedError') {
-      // NotAllowedError = user cancelled — don't show error
-      const el = document.getElementById('login-error');
-      el.textContent = 'Biometric setup failed: ' + (err.message || err.name);
-      el.style.display = 'block';
-    }
-  }
-}
-
-async function loginWithBiometric(silent) {
-  const credIdStr = localStorage.getItem('flock_passkey_id');
-  if (!credIdStr) return;
-  try {
-    const credIdBytes = Uint8Array.from(atob(credIdStr), c => c.charCodeAt(0));
-    const challenge = crypto.getRandomValues(new Uint8Array(32));
-    await navigator.credentials.get({
-      publicKey: {
-        challenge,
-        rpId: WA_RP_ID,
-        allowCredentials: [{ type: 'public-key', id: credIdBytes }],
-        userVerification: 'required',
-        timeout: 60000,
-      }
-    });
-    // Success — grant access
-    grantAccess();
-  } catch (err) {
-    if (!silent && err.name !== 'NotAllowedError') {
-      const el = document.getElementById('login-error');
-      el.textContent = 'Biometric login failed. Please use your password.';
-      el.style.display = 'block';
-    }
-    // On failure or cancel, fall through to password login (already visible)
-  }
-}
-
-// Remove stored passkey (user can do this from settings if needed)
-function removeBiometric() {
-  localStorage.removeItem('flock_passkey_id');
-  const btnWrap = document.getElementById('biometric-btn-wrap');
-  if (btnWrap) btnWrap.style.display = 'none';
-  const setupWrap = document.getElementById('biometric-setup-wrap');
-  if (setupWrap) setupWrap.style.display = 'block';
-  toast('Face ID removed from this device');
+async function changePassword() {
+  const pw = document.getElementById('fs-new-password').value;
+  const { error } = await db.auth.updateUser({ password: pw });
+  if (error) { toast('Password not changed: ' + error.message); return; }
+  toast('Password changed');
+  closeModal();
 }
 
 // Farm profile stored in localStorage
@@ -612,15 +540,13 @@ function openFarmSettings() {
     <div class="field"><label>Website</label><input id="fs-website" value="${p.website||''}" placeholder="www.example.com"></div>
     <div class="field"><label>Invoice Notes / Payment Terms</label><textarea id="fs-terms" rows="2" placeholder="e.g. Payment due within 30 days. Checks payable to Van Nurden Family Genetics.">${p.terms||''}</textarea></div>
 
-    ${window.PublicKeyCredential ? `<div style="border-top:1px solid var(--border);margin-top:0.75rem;padding-top:0.75rem">
-      <div style="font-size:0.7rem;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:0.07em;margin-bottom:0.5rem">Biometric Login</div>
-      ${localStorage.getItem('flock_passkey_id')
-        ? `<div style="display:flex;align-items:center;justify-content:space-between">
-            <span style="font-size:0.82rem;color:var(--text)">✅ Face ID / Fingerprint active on this device</span>
-            <button onclick="removeBiometric();closeModal();" style="background:none;border:1px solid var(--danger);color:var(--danger);border-radius:var(--radius-sm);padding:0.3rem 0.6rem;cursor:pointer;font-size:0.78rem">Remove</button>
-           </div>`
-        : `<button onclick="closeModal();setTimeout(()=>{document.getElementById('login-screen').style.display='flex';document.getElementById('app').style.display='none';setTimeout(registerBiometric,100)},100)" style="background:none;border:1px solid var(--accent);color:var(--accent);border-radius:var(--radius-sm);padding:0.3rem 0.6rem;cursor:pointer;font-size:0.78rem">Set up Face ID / Fingerprint</button>`
-      }
+    ${isAdmin ? `<div style="border-top:1px solid var(--border);margin-top:0.75rem;padding-top:0.75rem">
+      <div class="field"><label for="fs-new-password">Change Admin Password</label>
+        <div style="display:flex;gap:0.5rem">
+          <input type="password" id="fs-new-password" autocomplete="new-password" placeholder="New password" style="flex:1">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="changePassword()">Change</button>
+        </div>
+      </div>
     </div>` : ''}
 
     <div class="modal-actions">
@@ -663,10 +589,10 @@ function saveFarmSettings() {
   closeModal();
 }
 
-function doLogout() {
-  document.getElementById('login-screen').style.display = 'flex';
-  document.getElementById('app').style.display = 'none';
-  document.getElementById('login-password').value = '';
+async function doLogout() {
+  const { error } = await db.auth.signOut({ scope: 'local' });
+  if (error) { toast('Could not sign out. Check your connection and try again.'); return; }
+  location.reload(); // clears loaded records from the page
 }
 
 // ── INIT ──────────────────────────────────────────────
@@ -16741,7 +16667,7 @@ function calcExpectedLamb() {
 }
 
 // ── STARTUP ───────────────────────────────────────────
-// Set farm name on login screen from localStorage and init biometric UI
+// Set farm name on login screen from localStorage and resume a saved session
 document.addEventListener('DOMContentLoaded', function() {
   try {
     const p = JSON.parse(localStorage.getItem('flock_farm_profile') || '{}');
@@ -16751,7 +16677,10 @@ document.addEventListener('DOMContentLoaded', function() {
       if (el) el.textContent = name;
     }
   } catch(e) {}
-  // Small delay so the login screen renders before Face ID prompt appears
-  setTimeout(() => initBiometricUI().catch(() => {}), 300);
+  localStorage.removeItem('flock_passkey_id'); // left over from the old Face ID screen lock
+  db.auth.onAuthStateChange(event => {
+    if (event === 'SIGNED_OUT' && signedInUserId) showLogin('You have been signed out. Please sign in again.');
+  });
+  restoreSession();
 });
 </script>
